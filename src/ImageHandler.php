@@ -143,6 +143,18 @@ final class ImageHandler
             return null;
         }
 
+        if ($ext === 'jpg') {
+            $image = self::turnUpright($image, self::jpegOrientation($sourcePath));
+        } elseif ($ext === 'png') {
+            // GD drops see-through areas on save unless told to keep them,
+            // and what is left behind is usually black. Only for files with
+            // an alpha channel (bit 4 of the color type, byte 25). The older
+            // kind, one color named as clear, GD carries over by itself, and
+            // loses if asked to do this; opaque files grow about 15%.
+            $type = (string) @file_get_contents($sourcePath, false, null, 25, 1);
+            imagesavealpha($image, $type !== '' && (ord($type) & 4) !== 0);
+        }
+
         $yearDir  = $this->uploadDir . '/' . date('Y');
         $monthDir = $yearDir . '/' . date('m');
         foreach ([$this->uploadDir, $yearDir, $monthDir] as $dir) {
@@ -175,6 +187,117 @@ final class ImageHandler
         // URL is publicUrl() of this path — the one caller that needs one asks
         // for it, rather than three others carrying a value they discard.
         return ltrim(substr($path, strlen($this->uploadDir)), '/');
+    }
+
+    /**
+     * Which way up a JPEG is, as the EXIF orientation 1 to 8 (1 = as stored).
+     *
+     * Phones save the sensor's view and leave a note saying how to turn it.
+     * Re-encoding strips the note with the rest of the metadata, which is
+     * wanted (it can hold a home's coordinates), so it has to be acted on
+     * first. Read by hand because ext-exif is optional: without it, photos
+     * would go back to being sideways with nothing to say why.
+     */
+    private static function jpegOrientation(string $path): int
+    {
+        $fh = @fopen($path, 'rb');
+        if ($fh === false) {
+            return 1;
+        }
+        try {
+            if (fread($fh, 2) !== "\xFF\xD8") {
+                return 1;
+            }
+            while (strlen($head = (string) fread($fh, 4)) === 4 && $head[0] === "\xFF") {
+                $length = unpack('n', $head, 2)[1];
+                // 0xDA starts the picture itself; metadata is all before it.
+                if ($head[1] === "\xDA" || $length < 2) {
+                    return 1;
+                }
+                if ($head[1] === "\xE1" && $length > 2) {
+                    $data = (string) fread($fh, $length - 2);
+                    if (str_starts_with($data, "Exif\0\0")) {
+                        return self::exifOrientation(substr($data, 6));
+                    }
+                } elseif (fseek($fh, $length - 2, SEEK_CUR) !== 0) {
+                    return 1;
+                }
+            }
+            return 1;
+        } finally {
+            fclose($fh);
+        }
+    }
+
+    /** The orientation tag from an EXIF block, or 1 if it has no usable one. */
+    private static function exifOrientation(string $tiff): int
+    {
+        [$u16, $u32] = match (substr($tiff, 0, 4)) {
+            "II*\0"  => ['v', 'V'],
+            "MM\0*"  => ['n', 'N'],
+            default  => [null, null],
+        };
+        if ($u16 === null || strlen($tiff) < 8) {
+            return 1;
+        }
+        $start = unpack($u32, $tiff, 4)[1];
+        $count = substr($tiff, $start, 2);
+        if (strlen($count) < 2) {
+            return 1;
+        }
+        for ($i = 0, $n = unpack($u16, $count)[1]; $i < $n; $i++) {
+            $entry = substr($tiff, $start + 2 + $i * 12, 12);
+            if (strlen($entry) < 12) {
+                return 1;
+            }
+            if (unpack($u16, $entry)[1] === 0x0112) {
+                $value = unpack($u16, $entry, 8)[1];
+                return $value >= 1 && $value <= 8 ? $value : 1;
+            }
+        }
+        return 1;
+    }
+
+    /** Turn and mirror an image so EXIF orientation $orientation reads upright. */
+    private static function turnUpright(\GdImage $image, int $orientation): \GdImage
+    {
+        if ($orientation >= 5) {
+            // A quarter turn needs a second copy in memory. A sideways photo
+            // beats an upload that dies, so without room it stays as it is.
+            if (!self::roomFor(imagesx($image) * imagesy($image) * 5)) {
+                return $image;
+            }
+            $turned = imagerotate($image, $orientation <= 6 ? 270 : 90, 0);
+            if ($turned === false) {
+                return $image;
+            }
+            $image = $turned;
+        }
+        $flip = match ($orientation) {
+            2, 5, 7 => IMG_FLIP_HORIZONTAL,
+            3       => IMG_FLIP_BOTH,
+            4       => IMG_FLIP_VERTICAL,
+            default => null,
+        };
+        if ($flip !== null) {
+            imageflip($image, $flip);
+        }
+        return $image;
+    }
+
+    /** Whether $bytes more can be allocated, raising memory_limit if need be. */
+    private static function roomFor(int $bytes): bool
+    {
+        $limit = trim((string) ini_get('memory_limit'));
+        // By hand: ini_parse_quantity() needs PHP 8.2.
+        $limit = (int) $limit * match (strtoupper(substr($limit, -1))) {
+            'G'     => 1024 ** 3,
+            'M'     => 1024 ** 2,
+            'K'     => 1024,
+            default => 1,
+        };
+        $need  = memory_get_usage(true) + $bytes + 8 * 1024 * 1024;
+        return $limit <= 0 || $need <= $limit || @ini_set('memory_limit', (string) $need) !== false;
     }
 
     /**
