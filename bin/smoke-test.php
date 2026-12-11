@@ -1038,6 +1038,79 @@ if (!class_exists(ZipArchive::class)) {
     ]]);
     check('re-import skips existing slugs', $s === 200 && str_contains($b, 'skip — exists'), "status $s");
 
+    // Pictures inside the writing. A platform import stores these as files
+    // with no image record, and for a long time nothing else knew they were
+    // there: the sweeper deleted them as orphans and the export left them out.
+    $makePic = static function (int $shade) use ($tmp, $imgHandler): string {
+        $im = imagecreatetruecolor(8, 8);
+        imagefill($im, 0, 0, imagecolorallocate($im, $shade, 0, 0));
+        imagepng($im, "$tmp/pic.png");
+        return (string) $imgHandler->storeLocalFile("$tmp/pic.png");
+    };
+    $inlinePic   = $makePic(10); // in a live post's body
+    $absolutePic = $makePic(20); // same, linked by full address under a basePath
+    $revisedPic  = $makePic(30); // only in an old revision
+    $profilePic  = $makePic(40); // only on the profile page
+    $strayPic    = $makePic(50); // used by nothing at all
+    $inlineId = (int) $blog->insert([
+        'title' => 'Inline Pictures', 'slug' => 'inline-pictures', 'author' => 'Tester',
+        'date' => strtotime('2024-05-06'), 'publishedAt' => strtotime('2024-05-06'), 'draft' => false,
+        'content'   => "![One](/uploads/$inlinePic) ![Two](https://old.test/blog/uploads/$absolutePic)"
+            . ' ![Gone](/uploads/2020/01/not-here.png)',
+        'revisions' => [['title' => 'x', 'content' => "![Old](/uploads/$revisedPic)", 'author' => 'x', 'savedAt' => 1]],
+        'password'  => '', 'tags' => [],
+    ])['_id'];
+    $pagesFixture = new Store('pages', $tmp . '/data/siteDatabase', ['timeout' => false]);
+    $profileId    = (int) $pagesFixture->insert(['key' => 'prune-fixture', 'content' => "![Me](/uploads/$profilePic)"])['_id'];
+
+    $prune = static fn (string $flag = ''): string => (string) shell_exec(sprintf(
+        'FN_DATA_DIR=%s FN_UPLOAD_DIR=%s php %s %s 2>&1',
+        escapeshellarg($tmp . '/data'),
+        escapeshellarg($tmp . '/uploads'),
+        escapeshellarg($root . '/bin/prune-images.php'),
+        $flag
+    ));
+    $prune();
+    check('the image sweeper deletes nothing unless told to', is_file("$tmp/uploads/$strayPic"));
+    $pruned = $prune('--delete');
+    check('the image sweeper keeps pictures inside posts', is_file("$tmp/uploads/$inlinePic") && is_file("$tmp/uploads/$absolutePic"), $pruned);
+    check('the image sweeper keeps pictures in revisions and pages', is_file("$tmp/uploads/$revisedPic") && is_file("$tmp/uploads/$profilePic"), $pruned);
+    // The other half: keeping everything would pass both checks above.
+    check('the image sweeper still deletes a picture nothing uses', !is_file("$tmp/uploads/$strayPic"), $pruned);
+    $pagesFixture->deleteById($profileId);
+
+    // Export it, lose the post and its pictures, import it back.
+    [, , $b] = req('GET', "$base/admin/export", $authed);
+    file_put_contents("$tmp/inline.zip", $b);
+    $zipRead = new ZipArchive();
+    $zipRead->open("$tmp/inline.zip");
+    check(
+        'export carries pictures inside posts',
+        $zipRead->locateName("uploads/$inlinePic") !== false && $zipRead->locateName("uploads/$absolutePic") !== false
+    );
+    $zipRead->close();
+    $blog->deleteById($inlineId);
+    unlink("$tmp/uploads/$inlinePic");
+    unlink("$tmp/uploads/$absolutePic");
+    [, , $b] = req('GET', "$base/dashboard", $authed);
+    preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+    req('POST', "$base/admin/import", $authed + ['body' => [
+        'csrf_token' => $m[1],
+        'importZip'  => new CURLFile("$tmp/inline.zip", 'application/zip', 'inline.zip'),
+    ]]);
+    req('POST', "$base/admin/import/confirm", $authed + ['body' => 'csrf_token=' . $m[1]]);
+    $back = (string) ((new Store('blog', $tmp . '/data/siteDatabase', ['timeout' => false]))
+        ->findOneBy(['slug', '=', 'inline-pictures'])['content'] ?? '');
+    preg_match_all('~\]\(/uploads/([^)]+)\)~', $back, $links);
+    check(
+        'import brings pictures inside posts back and relinks them',
+        count($links[1]) === 3
+            && is_file("$tmp/uploads/" . $links[1][0]) && is_file("$tmp/uploads/" . $links[1][1])
+            && !str_contains($back, $inlinePic) && !str_contains($back, 'old.test'),
+        $back
+    );
+    check('import leaves a link to a missing picture alone', str_contains($back, '/uploads/2020/01/not-here.png'), $back);
+
     // WordPress (WXR): HTML body -> Markdown, accessibility report on the
     // dry-run, posts land as drafts. No remote images, so no network in CI.
     $wxr = "$tmp/wp.xml";
