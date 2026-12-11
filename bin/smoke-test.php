@@ -1674,6 +1674,144 @@ preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
 [, , $b2] = req('GET', "$base/");
 check('palette reset clears overrides', $s === 302 && !str_contains($b2, 'palette.css?'), "status $s");
 
+// ------------------------------------------------------ photos, intact --
+
+// Every upload is re-encoded, which used to cost a PNG its see-through areas
+// (they came out black) and a phone photo its "this way up" note.
+$pixel = static function (string $stored, int $x, int $y) use ($tmp): array {
+    $im = imagecreatefromstring((string) @file_get_contents("$tmp/uploads/$stored"));
+    return imagecolorsforindex($im, imagecolorat($im, $x, $y));
+};
+$picFile = $tmp . '/photo-fixture';
+
+$im = imagecreatetruecolor(8, 8);
+imagealphablending($im, false);
+imagesavealpha($im, true);
+imagefill($im, 0, 0, imagecolorallocatealpha($im, 0, 0, 0, 127));
+imagesetpixel($im, 2, 2, imagecolorallocatealpha($im, 200, 0, 0, 64));
+imagesetpixel($im, 4, 4, imagecolorallocate($im, 0, 0, 200));
+imagepng($im, $picFile);
+$kept = (string) $imgHandler->storeLocalFile($picFile);
+check(
+    'a PNG keeps its see-through areas',
+    $pixel($kept, 0, 0)['alpha'] === 127 && $pixel($kept, 2, 2)['alpha'] === 64
+        && $pixel($kept, 4, 4) === ['red' => 0, 'green' => 0, 'blue' => 200, 'alpha' => 0],
+    json_encode([$pixel($kept, 0, 0), $pixel($kept, 2, 2), $pixel($kept, 4, 4)])
+);
+
+// The 256-color kind, as icons often are, and a GIF.
+foreach (['png', 'gif'] as $kind) {
+    $im    = imagecreate(8, 8);
+    $clear = imagecolorallocate($im, 255, 0, 255);
+    imagesetpixel($im, 4, 4, imagecolorallocate($im, 0, 0, 200));
+    imagecolortransparent($im, $clear);
+    ('image' . $kind)($im, $picFile);
+    $kept = (string) $imgHandler->storeLocalFile($picFile);
+    check(
+        "a 256-color $kind keeps its see-through areas",
+        $pixel($kept, 0, 0)['alpha'] === 127 && $pixel($kept, 4, 4)['alpha'] === 0,
+        json_encode([$pixel($kept, 0, 0), $pixel($kept, 4, 4)])
+    );
+}
+
+// The full-color kind that names one color as clear instead of having an alpha
+// channel. Asking GD to keep an alpha channel here is what would lose it.
+$im = imagecreatetruecolor(8, 8);
+imagefill($im, 0, 0, 0xFF00FF);
+imagesetpixel($im, 4, 4, 0x0000C8);
+imagecolortransparent($im, 0xFF00FF);
+imagepng($im, $picFile);
+$kept = (string) $imgHandler->storeLocalFile($picFile);
+$im   = imagecreatefrompng("$tmp/uploads/$kept");
+check(
+    'a PNG with one clear color keeps it clear',
+    imagecolortransparent($im) === 0xFF00FF && imagecolorat($im, 0, 0) === 0xFF00FF && imagecolorat($im, 4, 4) === 0x0000C8,
+    sprintf('clear color %x', imagecolortransparent($im))
+);
+
+// What the photographer saw: 48x32, a different color in each quarter. Saved
+// the eight ways a camera can, straight from the EXIF spec's "row 0 is the
+// visual left" table rather than from the code that undoes it.
+[$picW, $picH] = [48, 32];
+$quarters = [[200, 0, 0], [0, 160, 0], [0, 0, 200], [220, 220, 0]];
+$seen     = static fn (int $x, int $y): array => $quarters[($y >= $picH / 2 ? 2 : 0) + ($x >= $picW / 2 ? 1 : 0)];
+$cameras  = [
+    1 => static fn ($c, $r) => [$c, $r],
+    2 => static fn ($c, $r) => [$picW - 1 - $c, $r],
+    3 => static fn ($c, $r) => [$picW - 1 - $c, $picH - 1 - $r],
+    4 => static fn ($c, $r) => [$c, $picH - 1 - $r],
+    5 => static fn ($c, $r) => [$r, $c],
+    6 => static fn ($c, $r) => [$picW - 1 - $r, $c],
+    7 => static fn ($c, $r) => [$picW - 1 - $r, $picH - 1 - $c],
+    8 => static fn ($c, $r) => [$r, $picH - 1 - $c],
+];
+$photo = static function (int $orientation, bool $bigEndian, string $before = '') use ($cameras, $seen, $picW, $picH): string {
+    [$w, $h] = $orientation >= 5 ? [$picH, $picW] : [$picW, $picH];
+    $im = imagecreatetruecolor($w, $h);
+    for ($r = 0; $r < $h; $r++) {
+        for ($c = 0; $c < $w; $c++) {
+            imagesetpixel($im, $c, $r, imagecolorallocate($im, ...$seen(...$cameras[$orientation]($c, $r))));
+        }
+    }
+    ob_start();
+    imagejpeg($im, null, 95);
+    $jpeg = (string) ob_get_clean();
+    [$u16, $u32] = $bigEndian ? ['n', 'N'] : ['v', 'V'];
+    // Another tag first, so finding the right one is part of the test.
+    $exif = "Exif\0\0" . ($bigEndian ? "MM\0*" : "II*\0") . pack($u32, 8) . pack($u16, 2)
+        . pack($u16 . 2, 0x0100, 3) . pack($u32, 1) . pack($u16 . 2, 4000, 0)
+        . pack($u16 . 2, 0x0112, 3) . pack($u32, 1) . pack($u16 . 2, $orientation, 0)
+        . pack($u32, 0);
+    return "\xFF\xD8" . $before . "\xFF\xE1" . pack('n', strlen($exif) + 2) . $exif . substr($jpeg, 2);
+};
+$sideways = [];
+foreach (array_keys($cameras) as $orientation) {
+    foreach ([false, true] as $bigEndian) {
+        file_put_contents($picFile, $photo($orientation, $bigEndian));
+        $kept = (string) $imgHandler->storeLocalFile($picFile);
+        $size = @getimagesize("$tmp/uploads/$kept") ?: [0, 0];
+        $ok   = $size[0] === $picW && $size[1] === $picH;
+        foreach ($ok ? [[6, 6], [42, 6], [6, 26], [42, 26]] : [] as [$x, $y]) {
+            $got = $pixel($kept, $x, $y);
+            foreach (['red', 'green', 'blue'] as $i => $channel) {
+                $ok = $ok && abs($got[$channel] - $seen($x, $y)[$i]) < 40;
+            }
+        }
+        if (!$ok) {
+            $sideways[] = $orientation . ($bigEndian ? 'b' : 'l') . " {$size[0]}x{$size[1]}";
+        }
+    }
+}
+check('photos come out the right way up, however the camera was held', $sideways === [], implode(', ', $sideways));
+
+// Newer cameras put other notes first: XMP in a block of the same type.
+$xmp = "http://ns.adobe.com/xap/1.0/\0<x/>";
+file_put_contents($picFile, $photo(6, false, "\xFF\xE0" . pack('n', 4) . 'JF' . "\xFF\xE1" . pack('n', strlen($xmp) + 2) . $xmp));
+$kept = (string) $imgHandler->storeLocalFile($picFile);
+$size = @getimagesize("$tmp/uploads/$kept") ?: [0, 0];
+check('the orientation note is found behind other metadata', $size[0] === $picW && $size[1] === $picH, "{$size[0]}x{$size[1]}");
+check('a stored photo carries no camera metadata', $kept !== '' && !str_contains((string) file_get_contents("$tmp/uploads/$kept"), 'Exif'));
+
+// Damaged notes must cost the note, never the photo. Bytes 12 to 49 are the
+// note's contents; before that is the JPEG's own structure.
+$good   = $photo(6, true);
+$broken = [];
+for ($i = 12; $i < 50; $i++) {
+    foreach (["\x00", "\xFF", "\x7F"] as $byte) {
+        $hurt     = $good;
+        $hurt[$i] = $byte;
+        file_put_contents($picFile, $hurt);
+        try {
+            if ($imgHandler->storeLocalFile($picFile) === null) {
+                $broken[] = "byte $i lost the photo";
+            }
+        } catch (Throwable $e) {
+            $broken[] = "byte $i: " . $e->getMessage();
+        }
+    }
+}
+check('a damaged orientation note does not lose the photo', $broken === [], implode('; ', array_slice($broken, 0, 3)));
+
 // --------------------------------------------- scripts hidden in a post --
 
 // Abbreviations (*[NAME]: meaning) reached the page unescaped, safe mode or
