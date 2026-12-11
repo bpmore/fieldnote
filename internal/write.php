@@ -50,7 +50,9 @@ if ($lintErrors === null && $isEdit && is_array($blocked)
         </ul>
     </div>
 <?php endif; ?>
-<form method="post" enctype="multipart/form-data" action="<?= e($action) ?>">
+<form method="post" enctype="multipart/form-data" action="<?= e($action) ?>"
+      data-session-url="<?= e($router->generate('sessionCheck')) ?>"
+      data-login-url="<?= e($router->generate('login')) ?>">
     <?= csrf_field() ?>
     <fieldset>
         <input type="text" name="blogPostTitle" class="blogPostTitle form-control my-2"

@@ -1437,6 +1437,42 @@ check('traversal 404s', $s === 404, "status $s");
 [$s] = req('POST', "$base/admin/themes/apply", $authed + ['body' => 'theme=gazette']);
 check('CSRF-less POST rejected', $s === 419, "status $s");
 
+// ---------------------------------------------------- saving after a logout --
+
+// An idle session is dropped while someone is writing, and the save that
+// follows used to be refused on a page that had already replaced their text.
+// admin.js now asks this endpoint first, so what it answers is the contract.
+[$s, , $b] = req('GET', "$base/admin/session");
+check('session check answers 401 when logged out', $s === 401 && !str_contains($b, 'csrf'), "status $s, $b");
+
+// Asking is what keeps the session alive, so it has to count as activity.
+$writer     = $session('isAuthenticated|b:1;');
+$writerFile = "$sessionDir/sess_" . explode('=', $writer['cookie'], 2)[1];
+req('GET', "$base/admin/session", $writer);
+touch($writerFile, time() - 1200);
+[$s, , $b] = req('GET', "$base/admin/session", $writer);
+clearstatcache();
+check('session check keeps an idle session alive', $s === 200 && time() - (int) filemtime($writerFile) < 60, "status $s");
+
+foreach (['/write', '/post/1/edit'] as $editor) {
+    [, , $b] = req('GET', $base . $editor, $writer);
+    check("$editor wires up the session check", str_contains($b, 'data-session-url="/admin/session"') && str_contains($b, 'data-login-url="/login"'));
+}
+
+// The whole rescue: the form on screen holds a token from a dead session, the
+// writer logs in again elsewhere, and the token handed back saves the post.
+preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', req('GET', "$base/write", $writer)[2], $m);
+$rescue = static fn (string $token): string => http_build_query([
+    'csrf_token' => $token, 'blogPostTitle' => 'Rescued Draft', 'blogPostAuthor' => 'Tester', 'blogPostContent' => 'Two hours of work.',
+]);
+unlink($writerFile);
+[$s, , $b] = req('POST', "$base/write", $writer + ['body' => $rescue($m[1])]);
+check('a save on a dead session is refused without saying reload', $s === 419 && stripos($b, 'reload') === false, "status $s, $b");
+$writer = $session('isAuthenticated|b:1;');
+$fresh  = (string) (json_decode(req('GET', "$base/admin/session", $writer)[2], true)['csrf'] ?? '');
+[$s, $h] = req('POST', "$base/write", $writer + ['body' => $rescue($fresh)]);
+check('the token handed back after logging in saves the post', $s === 302 && str_contains($h['location'] ?? '', '/dashboard'), "status $s");
+
 // Full CSRF round trip: token from the dashboard, then a mutating POST.
 [, , $b] = req('GET', "$base/admin/themes", $authed);
 preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);

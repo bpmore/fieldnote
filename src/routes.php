@@ -482,6 +482,24 @@ if (in_array($fnProfileSlug, Config::PROFILE_SLUGS, true)) {
     }, 'profilePage');
 }
 
+// Is this browser still logged in? The editors ask on a timer, which also keeps
+// the session alive while someone writes, and again just before saving. The
+// token comes back because logging in from another tab starts a new session
+// with a new one, and the form on screen is still holding the old.
+// A 401, never a redirect: fetch() would follow it and read the login page as
+// success.
+$router->map('GET', '/admin/session', function () {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    if (!Security::isAuthenticated()) {
+        http_response_code(401);
+        echo json_encode(['ok' => false]);
+        exit;
+    }
+    echo json_encode(['ok' => true, 'csrf' => Security::csrfToken()]);
+    exit;
+}, 'sessionCheck');
+
 // Admin editor for the profile page. Fixed path (independent of the slug). The
 // body is markdown through the same ContentLint accessibility gate as a public
 // post; a failing save is refused and re-rendered with the fixes. Revisions

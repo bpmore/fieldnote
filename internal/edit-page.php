@@ -17,7 +17,9 @@ $slug = (string) ($siteConfig['profilePage'] ?? '');
         <ul class="mb-0"><?php foreach ($lintErrors as $err): ?><li><?= e($err) ?></li><?php endforeach; ?></ul>
     </div>
 <?php endif; ?>
-<form method="post" action="<?= e($router->generate('editProfile')) ?>">
+<form method="post" action="<?= e($router->generate('editProfile')) ?>"
+      data-session-url="<?= e($router->generate('sessionCheck')) ?>"
+      data-login-url="<?= e($router->generate('login')) ?>">
     <?= csrf_field() ?>
     <p class="text-muted">Renders at <code>/<?= e($slug) ?></code> through your theme. Markdown; the same accessibility checks as a post apply on save.</p>
     <textarea name="pageContent" id="blogPostContent"
