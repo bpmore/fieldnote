@@ -1795,6 +1795,36 @@ check('a post missing from the slug index is still found', $s === 200 && str_con
 $staleIndex([['_id' => $lateRec['_id'], 'slug' => 'old-name']]);
 [$s] = req('GET', $lateUrl . 'old-name');
 check('a stale slug index does not answer for an old name', $s === 404, "status $s");
+// Retitling a post changes its address. Links to the old one are out in the
+// world and have to keep working, for as long as nothing else has that name.
+$retitle = static function (int $id, string $title) use ($base, $authed): int {
+    [, , $b] = req('GET', "$base/post/$id/edit", $authed);
+    preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+    return req('POST', "$base/post/$id/edit", $authed + ['body' => http_build_query([
+        'csrf_token' => $m[1], 'blogPostTitle' => $title, 'blogPostAuthor' => 'Tester', 'blogPostContent' => 'Here all along.',
+    ])])[0];
+};
+$lateId = (int) $lateRec['_id'];
+$leads  = static function (string $slug) use ($lateUrl): string {
+    [$s, $h] = req('GET', $lateUrl . $slug);
+    return $s . ' ' . basename((string) ($h['location'] ?? ''));
+};
+$retitle($lateId, 'Second Name');
+$retitle($lateId, 'Third Name');
+check('a retitled post still answers at every old address', $leads('latecomer') === '301 third-name' && $leads('second-name') === '301 third-name' && $leads('third-name') === '200 ', $leads('latecomer') . ', ' . $leads('second-name'));
+[$s, $h] = req('GET', "$base/post/second-name");
+check('and at the old short form', $s === 301 && str_ends_with((string) ($h['location'] ?? ''), '/third-name'), "status $s");
+$retitle($lateId, 'Latecomer');
+check('a post can go back to an old name', $leads('latecomer') === '200 ' && $leads('third-name') === '301 latecomer', $leads('latecomer') . ', ' . $leads('third-name'));
+$taker = $blog->insert(['title' => 'Third Name', 'slug' => 'third-name', 'author' => 'Tester', 'date' => time(), 'publishedAt' => time(), 'draft' => false, 'password' => '', 'tags' => [], 'content' => 'Someone else.']);
+check('a new post with an old name gets the visitors', $leads('third-name') === '200 ', $leads('third-name'));
+$blog->updateById($lateId, ['draft' => true]);
+check('an old address does not give away a hidden post', $leads('second-name') === '404 ', $leads('second-name'));
+$neverOut = $blog->insert(['title' => 'Never Out', 'slug' => 'never-out', 'author' => 'Tester', 'date' => time(), 'draft' => true, 'password' => '', 'tags' => [], 'content' => 'x']);
+$retitle((int) $neverOut['_id'], 'Still Not Out');
+check('a draft nobody has seen keeps no old names', empty($blog->findById((int) $neverOut['_id'])['oldSlugs']));
+$blog->deleteById((int) $neverOut['_id']);
+$blog->deleteById((int) $taker['_id']);
 $blog->deleteById((int) $lateRec['_id']);
 
 // ------------------------------------------------------ photos, intact --

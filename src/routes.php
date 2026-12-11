@@ -696,9 +696,7 @@ $router->map('GET|POST', '/post/[i:id]/edit', function ($id) use ($requireConfig
         }
 
         // Re-slug when the title changes (or when a pre-slug post is saved).
-        if ($newTitle !== ($post['title'] ?? '') || empty($post['slug'])) {
-            $post['slug'] = fn_unique_slug($blogStore, $newTitle, (int) $id);
-        }
+        $post = fn_reslug($blogStore, $post, $newTitle);
         $post['title']   = $newTitle;
         $post['author']  = fn_clean($_POST['blogPostAuthor']);
         $post['tags']    = fn_parse_tags((string) ($_POST['blogPostTags'] ?? ''));
@@ -779,9 +777,7 @@ $router->map('POST', '/post/[i:id]/restore', function ($id) use ($requireConfig,
     }
     $post['revisions'] = array_slice($revisions, -10);
     // Re-slug on a title change, or when a pre-slug post is restored.
-    if ($newTitle !== ($post['title'] ?? '') || empty($post['slug'])) {
-        $post['slug'] = fn_unique_slug($blogStore, $newTitle, (int) $id);
-    }
+    $post = fn_reslug($blogStore, $post, $newTitle);
     $post['title']   = $newTitle;
     $post['author']  = $newAuthor;
     $post['content'] = $newContent;

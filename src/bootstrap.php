@@ -386,7 +386,8 @@ function fn_search_form_html(\AltoRouter $router, array $siteConfig, string $val
 }
 
 /**
- * The post at a slug a visitor asked for, or null.
+ * The post at a slug a visitor asked for, or null. It may be one the post
+ * used to have, so callers must send the visitor on to its current address.
  *
  * Not findOneBy(): SleekDB caches every query it is given, so a query built
  * from the address leaves a file behind for each address anyone makes up, and
@@ -401,20 +402,25 @@ function fn_search_form_html(\AltoRouter $router, array $siteConfig, string $val
  */
 function fn_post_by_slug(Store $blogStore, string $slug): ?array
 {
-    $index = $blogStore->createQueryBuilder()->select(['_id', 'slug'])->getQuery()->fetch();
-    foreach ($index as $row) {
-        if (($row['slug'] ?? null) === $slug) {
+    $isNow = static fn (?array $p): bool => ($p['slug'] ?? null) === $slug;
+    foreach ($blogStore->createQueryBuilder()->select(['_id', 'slug'])->getQuery()->fetch() as $row) {
+        if ($isNow($row)) {
             $post = $blogStore->findById((int) $row['_id']);
-            if (($post['slug'] ?? null) === $slug) {
+            if ($isNow($post)) {
                 return $post;
             }
         }
     }
-    return $blogStore->createQueryBuilder()
-        ->where(['slug', '=', $slug])
+    $found = $blogStore->createQueryBuilder()
+        ->where([['slug', '=', $slug], 'OR', ['oldSlugs', 'CONTAINS', $slug]])
         ->disableCache()
         ->getQuery()
-        ->first() ?: null;
+        ->fetch();
+    // An old name only answers once nobody is using it.
+    $isOld = static fn (array $p): bool => in_array($slug, (array) ($p['oldSlugs'] ?? []), true);
+    return array_values(array_filter($found, $isNow))[0]
+        ?? array_values(array_filter($found, $isOld))[0]
+        ?? null;
 }
 
 /**
@@ -433,6 +439,31 @@ function fn_unique_slug(Store $blogStore, string $title, ?int $excludeId = null)
         }
         $slug = $base . '-' . $n++;
     }
+}
+
+/**
+ * Give a post the slug its new title calls for, if the title has changed.
+ *
+ * A post that has been public remembers the name it gives up. Links to it are
+ * out in the world, and used to break the moment its title was touched.
+ *
+ * @param array<string,mixed> $post
+ * @return array<string,mixed>
+ */
+function fn_reslug(Store $blogStore, array $post, string $newTitle): array
+{
+    $old = (string) ($post['slug'] ?? '');
+    if ($old !== '' && $newTitle === ($post['title'] ?? '')) {
+        return $post;
+    }
+    $post['slug'] = fn_unique_slug($blogStore, $newTitle, (int) $post['_id']);
+    if ($old !== '' && !empty($post['publishedAt'])) {
+        $post['oldSlugs'] = array_values(array_diff(
+            array_unique([...(array) ($post['oldSlugs'] ?? []), $old]),
+            [$post['slug']] // it may be going back to a name it had before
+        ));
+    }
+    return $post;
 }
 
 /**
