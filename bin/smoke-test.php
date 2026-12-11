@@ -1753,6 +1753,50 @@ preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
 [, , $b2] = req('GET', "$base/");
 check('palette reset clears overrides', $s === 302 && !str_contains($b2, 'palette.css?'), "status $s");
 
+// ------------------------------------------------ made-up addresses --
+
+// Each address anyone made up used to leave a cache file behind, and every
+// page got slower as they piled up. One wrong address first, so that whatever
+// a 404 caches once is already there.
+$cacheCount = static fn (): int => count(glob($tmp . '/data/siteDatabase/blog/cache/*.json') ?: []);
+req('GET', "$base/2025/01/nobody-home");
+req('GET', "$base/post/nobody-home");
+req('GET', "$base/tag/nobody-home");
+$cachedBefore = $cacheCount();
+$wrongStatus  = [];
+for ($i = 0; $i < 10; $i++) {
+    foreach (["/2025/01/made-up-$i", "/post/made-up-$i", "/tag/made-up-$i", "/made-up-$i", '/' . (9000 + $i)] as $path) {
+        [$s] = req('GET', $base . $path);
+        if ($s !== 404) {
+            $wrongStatus[] = "$path $s";
+        }
+    }
+}
+check('a made-up address is a 404', $wrongStatus === [], implode(', ', $wrongStatus));
+check('a made-up address leaves nothing behind', $cacheCount() === $cachedBefore, "$cachedBefore cache files, then " . $cacheCount());
+
+// The index of slugs can be written just after a save it did not see. Posts
+// must be found regardless, and a renamed one must not answer to its old name.
+$lateRec = $blog->insert([
+    'title' => 'Latecomer', 'slug' => 'latecomer', 'author' => 'Tester',
+    'date' => time(), 'publishedAt' => time(), 'draft' => false, 'password' => '', 'tags' => [],
+    'content' => 'Here all along.',
+]);
+$lateUrl = $base . date('/Y/m/', (int) $lateRec['date']);
+$staleIndex = static function (array $rows) use ($blog): void {
+    $query = $blog->createQueryBuilder()->select(['_id', 'slug'])->getQuery();
+    $query->fetch(); // settles which cache file is the index
+    $query->getCache()->set($rows);
+};
+req('GET', $lateUrl . 'latecomer'); // write the index
+$staleIndex([]);
+[$s, , $b] = req('GET', $lateUrl . 'latecomer');
+check('a post missing from the slug index is still found', $s === 200 && str_contains($b, 'Here all along'), "status $s");
+$staleIndex([['_id' => $lateRec['_id'], 'slug' => 'old-name']]);
+[$s] = req('GET', $lateUrl . 'old-name');
+check('a stale slug index does not answer for an old name', $s === 404, "status $s");
+$blog->deleteById((int) $lateRec['_id']);
+
 // ------------------------------------------------------ photos, intact --
 
 // Every upload is re-encoded, which used to cost a PNG its see-through areas

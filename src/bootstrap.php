@@ -73,6 +73,12 @@ fn_migrate_once('slugs-v1', function () use ($blogStore): void {
     }
 });
 
+// One-time cleanup: every wrong address anyone visited used to leave a query
+// cache file behind, and reading the cache got slower with each one.
+fn_migrate_once('slugcache-v1', function () use ($blogStore): void {
+    $blogStore->createQueryBuilder()->getQuery()->getCache()->deleteAll();
+});
+
 // One-time migration: posts published before publishedAt existed keep their
 // current date as the publish date, so hide/re-publish never moves their URL.
 fn_migrate_once('pubdate-v1', function () use ($blogStore): void {
@@ -377,6 +383,38 @@ function fn_search_form_html(\AltoRouter $router, array $siteConfig, string $val
         . '<input type="search" id="fn-search-q" name="q" value="' . e($value) . '" placeholder="Search&hellip;">' . "\n"
         . '<button type="submit">Search</button>' . "\n"
         . '</form>' . "\n";
+}
+
+/**
+ * The post at a slug a visitor asked for, or null.
+ *
+ * Not findOneBy(): SleekDB caches every query it is given, so a query built
+ * from the address leaves a file behind for each address anyone makes up, and
+ * it lists that whole folder to read any one of them. A single cached index
+ * of slugs answers for every real post; the rest are looked up uncached.
+ *
+ * A miss is checked against the posts themselves rather than believed. The
+ * index can be written a moment after a save it did not see, and would
+ * otherwise turn a new post into a 404 until the next save.
+ *
+ * @return array<string,mixed>|null
+ */
+function fn_post_by_slug(Store $blogStore, string $slug): ?array
+{
+    $index = $blogStore->createQueryBuilder()->select(['_id', 'slug'])->getQuery()->fetch();
+    foreach ($index as $row) {
+        if (($row['slug'] ?? null) === $slug) {
+            $post = $blogStore->findById((int) $row['_id']);
+            if (($post['slug'] ?? null) === $slug) {
+                return $post;
+            }
+        }
+    }
+    return $blogStore->createQueryBuilder()
+        ->where(['slug', '=', $slug])
+        ->disableCache()
+        ->getQuery()
+        ->first() ?: null;
 }
 
 /**

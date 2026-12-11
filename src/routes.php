@@ -133,7 +133,7 @@ $router->map('GET|POST', '/post/[i:id]', function ($id) use ($requireConfig, $bl
 // Legacy undated slug URLs (/post/title) also redirect to the dated form.
 $router->map('GET|POST', '/post/[:slug]', function ($slug) use ($requireConfig, $blogStore, $router, $notFound) {
     $requireConfig();
-    $post = $blogStore->findOneBy(['slug', '=', (string) $slug]);
+    $post = fn_post_by_slug($blogStore, (string) $slug);
     if ($post === null) {
         $notFound();
     }
@@ -146,7 +146,7 @@ $router->map('GET|POST', '/post/[:slug]', function ($slug) use ($requireConfig, 
 
 $router->map('GET|POST', '/[i:year]/[i:month]/[:slug]', function ($year, $month, $slug) use ($requireConfig, $siteConfig, $blogStore, $imageStore, $router, $notFound) {
     $requireConfig();
-    $post = $blogStore->findOneBy(['slug', '=', (string) $slug]);
+    $post = fn_post_by_slug($blogStore, (string) $slug);
     if ($post === null) {
         $notFound();
     }
