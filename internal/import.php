@@ -15,7 +15,8 @@ require __DIR__ . '/header.php';
         archive. Nothing is written until you confirm on the next screen, and posts whose slug
         already exists here are always skipped — importing can never overwrite or duplicate.
         Platform imports land as <strong>drafts</strong>, so the accessibility check runs when you
-        publish each one.</p>
+        publish each one. Posts in a markdown archive go live, unless they are marked as not
+        published or fail that check.</p>
     <form method="post" enctype="multipart/form-data" action="<?= e($router->generate('import')) ?>">
         <?= csrf_field() ?>
         <label for="importSource" class="form-label mb-0">Source</label>
@@ -37,12 +38,14 @@ require __DIR__ . '/header.php';
     <?php
     $toCreate = array_filter($analysis['posts'], static fn (array $p): bool => !$p['collision']);
     $toSkip   = count($analysis['posts']) - count($toCreate);
+    $asDrafts = count(array_filter($toCreate, static fn (array $p): bool => $p['draft']));
     $images   = count(array_filter($toCreate, static fn (array $p): bool => $p['image'] !== ''));
     ?>
     <div class="alert alert-info" role="status">
         Will create <strong><?= count($toCreate) ?></strong> post(s) and import
         <strong><?= $images ?></strong> image(s); <strong><?= $toSkip ?></strong> skipped
-        (slug already exists). Nothing has been written yet.
+        (slug already exists). <strong><?= count($toCreate) - $asDrafts ?></strong> will be public
+        and <strong><?= $asDrafts ?></strong> will be drafts. Nothing has been written yet.
     </div>
     <?php if ($analysis['errors'] !== []): ?>
         <div class="alert alert-warning" role="alert">

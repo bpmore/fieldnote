@@ -122,7 +122,7 @@ final class Porter
     /**
      * Inspect a zip without changing anything (the dry-run screen).
      *
-     * @return array{posts: list<array{file:string,title:string,slug:string,draft:bool,collision:bool,image:string}>, errors: list<string>}
+     * @return array{posts: list<array{file:string,title:string,slug:string,draft:bool,collision:bool,image:string,a11y:list<string>}>, errors: list<string>}
      */
     /**
      * Walk the markdown posts in an open archive, newest concern first: the
@@ -177,6 +177,7 @@ final class Porter
                 'draft'     => $post['draft'],
                 'collision' => $this->blogStore->findOneBy(['slug', '=', $post['slug']]) !== null,
                 'image'     => $image,
+                'a11y'      => $post['a11y'],
             ];
         }
         $zip->close();
@@ -487,7 +488,7 @@ final class Porter
      * Normalize one .md entry to Fieldnote's post shape, mapping Jekyll /
      * Hugo / Bear frontmatter conventions and our own export keys.
      *
-     * @return array{title:string,slug:string,date:int,publishedAt:int,draft:bool,author:string,tags:string[],body:string,imageZipPath:string,passwordHash:string,scheduledFor:int}
+     * @return array{title:string,slug:string,date:int,publishedAt:int,draft:bool,a11y:list<string>,author:string,tags:string[],body:string,imageZipPath:string,passwordHash:string,scheduledFor:int}
      */
     private function entryToPost(string $name, string $raw): array
     {
@@ -515,13 +516,8 @@ final class Porter
 
         $date = self::toTime($meta['date'] ?? $meta['published_date'] ?? null) ?? $fileDate ?? time();
 
-        if (array_key_exists('draft', $meta)) {
-            $draft = (bool) $meta['draft'];
-        } elseif (array_key_exists('published', $meta)) {
-            $draft = !$meta['published'];
-        } else {
-            $draft = false;
-        }
+        $draft = self::isUnpublished($name, $raw, $meta)
+            || $date > time() + 86400; // a day's grace, for time zones
 
         $tags = $meta['tags'] ?? $meta['categories'] ?? [];
         if (is_string($tags)) {
@@ -540,12 +536,18 @@ final class Porter
 
         $publishedAt = self::toTime($meta['published_at'] ?? null) ?? ($draft ? 0 : $date);
 
+        // Importing is another way to go public, so it has the same gate as
+        // the publish button. $publishedAt is set first and kept: a live post
+        // held here goes back to its old address once it is fixed.
+        $a11y = ContentLint::check($body);
+
         return [
             'title'        => $title,
             'slug'         => $slug,
             'date'         => $date,
             'publishedAt'  => $publishedAt,
-            'draft'        => $draft,
+            'draft'        => $draft || $a11y !== [],
+            'a11y'         => $a11y,
             'author'       => trim((string) ($meta['author'] ?? '')),
             'tags'         => $tags,
             // Trailing newlines are markdown-insignificant; dropping them
@@ -555,6 +557,66 @@ final class Porter
             'passwordHash' => (string) ($meta['password_hash'] ?? ''),
             'scheduledFor' => self::toTime($meta['scheduled_for'] ?? null) ?? 0,
         ];
+    }
+
+    /**
+     * Whether a post's header, or where it sits in the archive, says it was
+     * not public. Every blog tool says this its own way, and a wrong guess is
+     * lopsided: a draft costs one click, a leak cannot be taken back. So
+     * anything unclear counts as unpublished, and the dry run shows it.
+     *
+     * @param array<string,mixed> $meta
+     */
+    private static function isUnpublished(string $name, string $raw, array $meta): bool
+    {
+        // A header that could not be read at all, such as Hugo's +++ kind.
+        if ($meta === [] && preg_match('/^(?:\xEF\xBB\xBF)?\s*(?:---|\+\+\+|\{\s*")/', $raw)) {
+            return true;
+        }
+        if (preg_match('~(?:^|/)_?drafts/~i', $name)) {
+            return true;
+        }
+        if (array_key_exists('draft', $meta) && self::flag($meta['draft']) !== false) {
+            return true;
+        }
+        if (array_key_exists('published', $meta)) {
+            $flag = self::flag($meta['published']);
+            // Some tools put the publish date here instead of yes or no.
+            $when = is_string($meta['published']) ? self::toTime($meta['published']) : null;
+            if ($flag === false || ($flag === null && ($when === null || $when > time()))) {
+                return true;
+            }
+        }
+        foreach (['status', 'visibility'] as $key) {
+            if (is_string($meta[$key] ?? null)
+                && preg_match('/^\W*(?:draft|private|pending|future|scheduled|unpublished|unlisted|hidden|trash|archived?|wip|members|paid|password)/i', $meta[$key])) {
+                return true;
+            }
+        }
+        foreach (['private', 'hidden', 'unlisted'] as $key) {
+            if (self::flag($meta[$key] ?? false) !== false) {
+                return true;
+            }
+        }
+        // Another tool's password, which cannot be carried over.
+        return ($meta['password'] ?? '') !== '' && ($meta['password_hash'] ?? '') === '';
+    }
+
+    /** A YAML yes or no, in any of its spellings; null if it is neither. */
+    private static function flag(mixed $value): ?bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (!is_scalar($value)) {
+            return null;
+        }
+        $word = strtolower(trim((string) preg_replace('/(^|\s)#.*$/', '', (string) $value), " \t\"'"));
+        return match (true) {
+            in_array($word, ['true', 'yes', 'y', 'on', '1'], true)               => true,
+            in_array($word, ['false', 'no', 'n', 'off', '0', 'null', '~', ''], true) => false,
+            default                                                              => null,
+        };
     }
 
     private static function toTime(mixed $value): ?int
@@ -606,6 +668,9 @@ final class Porter
     public static function parseFrontmatter(string $raw): array
     {
         $raw = str_replace("\r\n", "\n", $raw);
+        if (str_starts_with($raw, "\xEF\xBB\xBF")) {
+            $raw = substr($raw, 3); // Windows editors' byte-order mark hid the header
+        }
         if (!str_starts_with($raw, "---\n")) {
             return [[], $raw];
         }
@@ -624,7 +689,7 @@ final class Porter
         $meta    = [];
         $lastKey = null;
         foreach (explode("\n", $block) as $line) {
-            if (preg_match('/^([A-Za-z0-9_-]+):\s*(.*)$/', $line, $m)) {
+            if (preg_match('/^["\']?([A-Za-z0-9_-]+)["\']?\s*:\s*(.*)$/', $line, $m)) {
                 $lastKey        = strtolower($m[1]);
                 $meta[$lastKey] = self::scalar(trim($m[2]));
             } elseif ($lastKey !== null && preg_match('/^\s+-\s*(.+)$/', $line, $m)) {

@@ -1111,6 +1111,85 @@ if (!class_exists(ZipArchive::class)) {
     );
     check('import leaves a link to a missing picture alone', str_contains($back, '/uploads/2020/01/not-here.png'), $back);
 
+    // Going public by import. Each tool has its own way to say "not yet", and
+    // reading one wrong publishes something its writer meant to keep back.
+    $bodyOk  = "\n\nA plain paragraph.\n";
+    $private = [
+        'published-False'  => "---\npublished: False\n---$bodyOk",
+        'published-no'     => "---\npublished: no\n---$bodyOk",
+        'published-quoted' => "---\npublished: 'false'\n---$bodyOk",
+        'published-noted'  => "---\npublished: false # not yet\n---$bodyOk",
+        'published-spaced' => "---\npublished : false\n---$bodyOk",
+        'published-empty'  => "---\npublished:\n---$bodyOk",
+        'published-later'  => "---\npublished: 2099-01-01\n---$bodyOk",
+        'draft-True'       => "---\ndraft: True\n---$bodyOk",
+        'draft-yes'        => "---\ndraft: yes\n---$bodyOk",
+        'both-ways'        => "---\ndraft: false\npublished: false\n---$bodyOk",
+        'status-draft'     => "---\nstatus: draft\n---$bodyOk",
+        'visibility'       => "---\nvisibility: private\n---$bodyOk",
+        'private-true'     => "---\nprivate: true\n---$bodyOk",
+        'other-password'   => "---\npassword: hunter2\n---$bodyOk",
+        'future-date'      => "---\ndate: 2099-01-01\n---$bodyOk",
+        'windows-mark'     => "\u{feff}---\ndraft: true\n---$bodyOk",
+        'hugo-toml'        => "+++\ndraft = true\n+++$bodyOk",
+        'broken-header'    => "---\ndraft: true$bodyOk",
+        'fails-a11y'       => "---\ntitle: Pub Fails A11y\n---\n\n## Two\n\n#### Four\n",
+    ];
+    $public = [
+        'no-header'        => "A plain paragraph.\n",
+        'published-true'   => "---\npublished: True\n---$bodyOk",
+        'published-date'   => "---\npublished: 2024-03-01\n---$bodyOk",
+        'draft-False'      => "---\ndraft: False\n---$bodyOk",
+        'draft-no'         => "---\ndraft: no\n---$bodyOk",
+        'status-published' => "---\nstatus: published\n---$bodyOk",
+        'opens-with-link'  => "[A site](https://e.com) worth reading.\n",
+    ];
+    $pubZip = "$tmp/publishing.zip";
+    $z = new ZipArchive();
+    $z->open($pubZip, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    foreach ($private + $public as $file => $md) {
+        $z->addFromString("notes/pub-$file.md", $md);
+    }
+    $z->addFromString('_drafts/pub-in-drafts.md', "A plain paragraph.\n");
+    $z->close();
+
+    [, , $b] = req('GET', "$base/dashboard", $authed);
+    preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+    [$s, , $b] = req('POST', "$base/admin/import", $authed + ['body' => [
+        'csrf_token' => $m[1],
+        'importZip'  => new CURLFile($pubZip, 'application/zip', 'publishing.zip'),
+    ]]);
+    $promised = [];
+    preg_match_all('~<tr>(.*?)</tr>~s', $b, $rows);
+    foreach ($rows[1] as $row) {
+        if (preg_match('~<code>(pub-[^<]+)</code>~', $row, $rm)) {
+            $promised[$rm[1]] = str_contains($row, '>draft</span>');
+        }
+    }
+    check('the dry run says which posts fail the accessibility check', str_contains($b, '1 to fix'), "status $s");
+    preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+    req('POST', "$base/admin/import/confirm", $authed + ['body' => 'csrf_token=' . $m[1]]);
+
+    $blogNow = new Store('blog', $tmp . '/data/siteDatabase', ['timeout' => false, 'auto_cache' => false]);
+    $landed  = $importedIds = [];
+    foreach ($blogNow->findAll() as $row) {
+        if (str_starts_with((string) ($row['slug'] ?? ''), 'pub-')) {
+            $landed[$row['slug']] = !empty($row['draft']);
+            $importedIds[] = (int) $row['_id'];
+        }
+    }
+    $slugs   = static fn (array $set): array => array_map(static fn ($k): string => strtolower("pub-$k"), array_keys($set));
+    $leaked  = array_filter([...$slugs($private), 'pub-in-drafts'], static fn (string $k): bool => ($landed[$k] ?? null) !== true);
+    $lost    = array_filter($slugs($public), static fn (string $k): bool => ($landed[$k] ?? null) !== false);
+    check('import never makes an unpublished post public', $leaked === [], implode(', ', $leaked));
+    check('import still publishes posts meant to be public', $lost === [], implode(', ', $lost));
+    ksort($promised);
+    ksort($landed);
+    check('the dry run said which would be drafts', $promised === $landed && $landed !== [], json_encode(array_diff_assoc($landed, $promised)));
+    foreach ($importedIds as $id) {
+        $blog->deleteById($id);
+    }
+
     // WordPress (WXR): HTML body -> Markdown, accessibility report on the
     // dry-run, posts land as drafts. No remote images, so no network in CI.
     $wxr = "$tmp/wp.xml";
