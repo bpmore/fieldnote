@@ -179,8 +179,8 @@ $router->map('GET|POST', '/[i:year]/[i:month]/[:slug]', function ($year, $month,
 
     if ($unlocked) {
         // The owner's own visits (now invited by the inline edit control) must
-        // not inflate the view count.
-        if (!empty($siteConfig['statsEnabled']) && !Security::isAuthenticated()) {
+        // not inflate the view count. Nor must a HEAD, which nobody reads.
+        if (!empty($siteConfig['statsEnabled']) && !Security::isAuthenticated() && $_SERVER['REQUEST_METHOD'] !== 'HEAD') {
             (new Stats(FN_DATA_DIR))->record((string) ($post['slug'] ?? ''));
         }
         $pageTitle = $post['title'];
@@ -1828,7 +1828,10 @@ if (empty($siteConfig['headerInject'])) {
     Security::sendPublicCsp();
 }
 
-$match = $router->match();
+// HEAD is GET without the body, which PHP leaves off by itself. AltoRouter
+// knows only the methods a route lists, so every page used to tell uptime
+// monitors and link checkers that it did not exist.
+$match = $router->match(null, ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'HEAD' ? 'GET' : null);
 if (is_array($match) && is_callable($match['target'])) {
     call_user_func_array($match['target'], $match['params']);
 } else {

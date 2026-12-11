@@ -256,6 +256,9 @@ function req(string $method, string $url, array $opts = []): array
     if (isset($opts['body'])) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, $opts['body']);
     }
+    if (!empty($opts['nobody'])) {
+        curl_setopt($ch, CURLOPT_NOBODY, true);
+    }
     if (!empty($opts['pathAsIs'])) {
         curl_setopt($ch, CURLOPT_PATH_AS_IS, true);
     }
@@ -277,6 +280,26 @@ function check(string $name, bool $ok, string $detail = ''): void
     }
 }
 
+
+// ------------------------------------------------------------------- HEAD --
+
+// How uptime monitors and link checkers ask. It must answer exactly as GET
+// does, minus the body.
+$headDiffers = [];
+$headAs = ['headers' => ['User-Agent: Mozilla/5.0 (a person, as far as stats can tell)']];
+$statsFile = $tmp . '/data/stats/' . gmdate('Y-m-d') . '.json';
+$viewsBefore = (string) @file_get_contents($statsFile);
+[, $hPost] = req('GET', "$base/post/1");
+$postPath  = (string) parse_url($hPost['location'] ?? '/', PHP_URL_PATH);
+foreach (['/', $postPath, '/feed', '/feed.json', '/sitemap.xml', '/post/1', '/login', '/dashboard', '/tag/notes', '/no-such-page', '/post/3', '/post/1/publish'] as $path) {
+    [$sHead, $hHead, $bHead] = req('HEAD', $base . $path, $headAs + ['nobody' => true]);
+    [$sGet, $hGet] = req('GET', $base . $path);
+    if ($sHead !== $sGet || ($hHead['location'] ?? '') !== ($hGet['location'] ?? '') || ($hHead['content-type'] ?? '') !== ($hGet['content-type'] ?? '') || $bHead !== '') {
+        $headDiffers[] = "$path $sHead/$sGet";
+    }
+}
+check('HEAD answers as GET does', $headDiffers === [], implode(', ', $headDiffers));
+check('HEAD does not count as a view', (string) @file_get_contents($statsFile) === $viewsBefore);
 
 // ----------------------------------------------------------------- public --
 
@@ -2004,7 +2027,7 @@ $blog->deleteById((int) $xssRec['_id']);
 // normalizers between the two can empty or rewrite a value. A rejected save
 // redirects to /settings and a good one to /dashboard, so the target is the
 // only honest signal — and the stored config is checked either way.
-$settingsBody = static function (array $over) use ($csrfFor): array {
+$settingsBody = static function (array $over) use ($csrfFor, $base): array {
     return ['body' => http_build_query(array_merge([
         'csrf_token'   => $csrfFor('/settings'),
         'blogName'     => 'Smoke',
