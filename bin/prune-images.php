@@ -9,10 +9,12 @@
  * Finds two kinds of garbage left behind before image replacement learned
  * to clean up after itself:
  *   - image records no post references
- *   - files under public/uploads/ no image record references
+ *   - files under public/uploads/ no image record references and no text uses
  *
  * Records and files referenced by ANY post (draft or published) are never
- * touched.
+ * touched. That includes images used inside the writing: platform imports
+ * store those as files with no image record, so a missing record alone does
+ * not mean a file is unused.
  */
 
 if (PHP_SAPI !== 'cli') {
@@ -41,7 +43,9 @@ if (!is_dir($dbDir . '/images')) {
     exit(0);
 }
 
-$dbOptions  = ['timeout' => false];
+// No query cache: this script deletes files, so it decides from the posts on
+// disk rather than from a cached answer about them.
+$dbOptions  = ['timeout' => false, 'auto_cache' => false];
 $blogStore  = new Store('blog', $dbDir, $dbOptions);
 $imageStore = new Store('images', $dbDir, $dbOptions);
 
@@ -73,8 +77,31 @@ $insideUploads = static function (string $path) use ($uploadDir): bool {
 };
 $skippedOutside = [];
 
+$posts = $blogStore->findAll();
+$pages = is_dir($dbDir . '/pages') ? (new Store('pages', $dbDir, $dbOptions))->findAll() : [];
+
+// Everything the owner has written, as one string: post and page bodies, their
+// revisions (a restore brings the image back with the text), and the settings,
+// whose OpenGraph image and header code can name an upload too.
+$written = '';
+$sources = [$posts, $pages, (new Fieldnote\Config($dataDir))->load()];
+array_walk_recursive($sources, static function (mixed $value) use (&$written): void {
+    if (is_string($value)) {
+        $written .= $value . "\n";
+    }
+});
+
+// Matched on the bare filename, not the URL, so a moved basePath or a full
+// https:// address still counts. ImageHandler names are random, so the only
+// way to be wrong is to keep a file, never to delete one.
+$inUse = static function (string $path) use ($written): bool {
+    $name = basename($path);
+    return $name !== ''
+        && (str_contains($written, $name) || str_contains($written, rawurlencode($name)));
+};
+
 $referencedIds = [];
-foreach ($blogStore->findAll() as $post) {
+foreach ($posts as $post) {
     if (isset($post['image']) && is_numeric($post['image'])) {
         $referencedIds[(int) $post['image']] = true;
     }
@@ -113,21 +140,21 @@ if (is_dir($uploadDir)) {
             continue;
         }
         $real = $file->getRealPath();
-        if (!isset($keptFiles[$real]) && !isset($orphanRecordFiles[$real])) {
+        if (!isset($keptFiles[$real]) && !isset($orphanRecordFiles[$real]) && !$inUse($real)) {
             $orphanFiles[] = $real;
         }
     }
 }
 
 if ($orphanRecords === [] && $orphanFiles === []) {
-    echo "Clean: every image record is referenced by a post and every upload has a record.\n";
+    echo "Clean: every image record is referenced by a post and every upload is in use.\n";
     exit(0);
 }
 
 foreach ($orphanRecords as [$id, $path]) {
     printf("record #%d (no post references it)%s\n", $id, $path !== '' ? ' + ' . $path : '');
     if ($delete) {
-        if ($path !== '' && is_file($path)) {
+        if ($path !== '' && is_file($path) && !$inUse($path)) {
             if ($insideUploads($path)) {
                 @unlink($path);
             } else {
@@ -139,7 +166,7 @@ foreach ($orphanRecords as [$id, $path]) {
     }
 }
 foreach ($orphanFiles as $path) {
-    printf("file %s (no image record references it)\n", $path);
+    printf("file %s (nothing uses it)\n", $path);
     if ($delete) {
         // These come from walking the uploads tree, so they are inside it by
         // construction; checked anyway rather than assumed.

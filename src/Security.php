@@ -339,7 +339,10 @@ final class Security
         if (!self::verifyCsrf($_POST['csrf_token'] ?? null)) {
             http_response_code(419);
             header('Content-Type: text/plain; charset=utf-8');
-            exit('Invalid or expired security token. Please reload the form and try again.');
+            // Do not tell the reader to reload: this page replaced the form
+            // they were filling in, and Back is the only way to what they wrote.
+            exit("Your login expired, so this was not saved.\n"
+                . "Go back to the previous page and copy anything you wrote before you log in again.");
         }
     }
 }

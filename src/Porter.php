@@ -35,6 +35,14 @@ final class Porter
     private const MAX_MEMBERS = 20000;
     private const MAX_MD_BYTES = 2 * 1024 * 1024;
 
+    /**
+     * An uploaded image mentioned in a post body; group 1 is its path under
+     * uploads/. Accepts any basePath and a full https:// address, since either
+     * may have been in force when the link was written. Directory segments
+     * exclude dots, so a match can never climb out of uploads/.
+     */
+    private const INLINE_IMAGE = '~(?<![\w.])(?:https?://[^\s/()<>"\']+)?(?:/[\w.-]+){0,8}?/uploads/((?:[\w-]+/)*[\w.-]+\.(?:jpe?g|png|gif))~i';
+
     public function __construct(
         private Store $blogStore,
         private Store $imageStore,
@@ -71,6 +79,16 @@ final class Porter
                 if ($disk !== null && is_file($disk)) {
                     $imageZipPath = 'uploads/' . ltrim(str_replace($this->uploadDir, '', $disk), '/');
                     $zip->addFile($disk, $imageZipPath);
+                }
+            }
+            // Images inside the writing. Platform imports store these as plain
+            // files with no image record, so the featured image above is not
+            // the only picture a post can lose.
+            preg_match_all(self::INLINE_IMAGE, (string) ($post['content'] ?? ''), $inline);
+            foreach (array_unique($inline[1] ?? []) as $rel) {
+                $disk = $this->images->absolutePath($rel);
+                if ($disk !== null && is_file($disk)) {
+                    $zip->addFile($disk, 'uploads/' . $rel);
                 }
             }
             $meta = [
@@ -185,11 +203,16 @@ final class Porter
         // Oversize skips are reported by analyze, which the user has already
         // seen; collecting them again here would double them up in the result.
         $ignored = [];
+        $restored = []; // archive path => URL, so a shared picture is stored once
         foreach ($this->eachMarkdownPost($zip, $ignored) as [$name, $post]) {
             if ($this->blogStore->findOneBy(['slug', '=', $post['slug']]) !== null) {
                 $skipped++;
                 continue;
             }
+
+            $alreadyRestored = count($restored);
+            $body = $this->restoreInlineImages($zip, $post['body'], $name, $restored, $errors);
+            $importedImages += count($restored) - $alreadyRestored;
 
             $record = [
                 'title'        => $post['title'],
@@ -199,16 +222,13 @@ final class Porter
                 'draft'        => $post['draft'],
                 'author'       => $post['author'] !== '' ? $post['author'] : (string) ($siteConfig['author'] ?? ''),
                 'tags'         => $post['tags'],
-                'content'      => $post['body'],
+                'content'      => $body,
                 'password'     => $post['passwordHash'],
                 'scheduledFor' => $post['scheduledFor'],
             ];
 
-            if ($post['imageZipPath'] !== '' && ($bytes = $zip->getFromName($post['imageZipPath'])) !== false) {
-                $tmp = tempnam(sys_get_temp_dir(), 'fnimp');
-                file_put_contents($tmp, $bytes);
-                $stored = $this->images->storeLocalFile($tmp);
-                @unlink($tmp);
+            if ($post['imageZipPath'] !== '' && $zip->locateName($post['imageZipPath']) !== false) {
+                $stored = $this->storeFromZip($zip, $post['imageZipPath']);
                 if ($stored !== null) {
                     $imageRecord     = $this->imageStore->insert(['path' => $stored]);
                     $record['image'] = $imageRecord['_id'];
@@ -223,6 +243,58 @@ final class Porter
         }
         $zip->close();
         return ['created' => $created, 'skipped' => $skipped, 'images' => $importedImages, 'errors' => $errors];
+    }
+
+    /** Run one archive member through the upload pipeline; null if it is not an image. */
+    private function storeFromZip(\ZipArchive $zip, string $entry): ?string
+    {
+        $bytes = $zip->getFromName($entry);
+        if ($bytes === false) {
+            return null;
+        }
+        $tmp = tempnam(sys_get_temp_dir(), 'fnimp');
+        file_put_contents($tmp, $bytes);
+        $stored = $this->images->storeLocalFile($tmp);
+        @unlink($tmp);
+        return $stored;
+    }
+
+    /**
+     * Bring back the pictures inside a post body and point the body at them.
+     *
+     * Uploads are re-encoded under a new name, so the links have to follow. A
+     * picture this site still has is used where it is. A link to anything that
+     * is neither here nor in the archive is left exactly as written.
+     *
+     * @param array<string,string> $restored archive path => URL, shared across posts
+     * @param list<string>         $errors   by reference
+     */
+    private function restoreInlineImages(\ZipArchive $zip, string $body, string $name, array &$restored, array &$errors): string
+    {
+        // ?? $body: a regex that gives up returns null, and null is an empty post.
+        return preg_replace_callback(
+            self::INLINE_IMAGE,
+            function (array $m) use ($zip, $name, &$restored, &$errors): string {
+                $rel = $m[1];
+                if (is_file((string) $this->images->absolutePath($rel))) {
+                    return $this->images->publicUrl($rel);
+                }
+                $entry = 'uploads/' . $rel;
+                if (isset($restored[$entry])) {
+                    return $restored[$entry];
+                }
+                if ($zip->locateName($entry) === false) {
+                    return $m[0];
+                }
+                $stored = $this->storeFromZip($zip, $entry);
+                if ($stored === null) {
+                    $errors[] = $name . ': an image in the post could not be ingested';
+                    return $m[0];
+                }
+                return $restored[$entry] = $this->images->publicUrl($stored);
+            },
+            $body
+        ) ?? $body;
     }
 
     // ------------------------------------------ platform converter pipeline --
