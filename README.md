@@ -50,8 +50,9 @@ your blog with `cp -R`, or hit **Export** on the dashboard for a zip of
 markdown files with frontmatter plus your images. **Import** takes that
 zip back — or any archive of `.md` files with Jekyll/Hugo/Bear-style
 frontmatter — with a dry-run screen first and a no-duplicates guarantee
-(existing slugs are always skipped, never overwritten). Your writing is
-never locked in.
+(existing slugs are always skipped, never overwritten). Posts marked as
+not published, or that fail the accessibility check, come in as drafts.
+Your writing is never locked in.
 
 **Move in from anywhere.** Import understands the native export of
 WordPress (and Squarespace, which uses the same format), Substack, Ghost,
