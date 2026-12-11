@@ -708,7 +708,10 @@ $router->map('GET|POST', '/post/[i:id]/edit', function ($id) use ($requireConfig
             ? max(0, (int) strtotime((string) ($_POST['blogPostScheduledFor'] ?? '')))
             : 0;
         $post['content'] = (string) $_POST['blogPostContent']; // markdown stored raw, escaped at render
-        $post['password'] = fn_hash_post_password($_POST['blogPostPassword'] ?? '', $post['password'] ?? '');
+        // Blank means "leave it", so taking a password off needs its own box.
+        // Typing a new one wins over ticking it.
+        $keptPassword     = empty($_POST['blogPostPasswordRemove']) ? (string) ($post['password'] ?? '') : '';
+        $post['password'] = fn_hash_post_password($_POST['blogPostPassword'] ?? '', $keptPassword);
 
         // Replace the image only if a new upload or URL was supplied —
         // and clean up the one being replaced, or it leaks on disk forever.

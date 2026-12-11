@@ -702,6 +702,31 @@ preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
 ])]);
 check('a clean edit to a live post still saves', $s === 302, "status $s");
 
+// A post password could be set and changed but never taken off.
+$lockRec = $blog->insert([
+    'title' => 'Locked Awhile', 'slug' => 'locked-awhile', 'author' => 'Tester', 'date' => time(), 'publishedAt' => time(),
+    'draft' => false, 'content' => 'SENTINEL-AWHILE', 'password' => password_hash('first', PASSWORD_DEFAULT), 'tags' => [],
+]);
+$lockId   = (int) $lockRec['_id'];
+$saveLock = static function (array $fields) use ($base, $authed, $lockId): string {
+    [, , $b] = req('GET', "$base/post/$lockId/edit", $authed);
+    preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+    req('POST', "$base/post/$lockId/edit", $authed + ['body' => http_build_query($fields + [
+        'csrf_token' => $m[1], 'blogPostTitle' => 'Locked Awhile', 'blogPostAuthor' => 'Tester', 'blogPostContent' => 'SENTINEL-AWHILE',
+    ])]);
+    return $b;
+};
+$hashOf   = static fn (): string => (string) ($blog->findById($lockId)['password'] ?? '');
+$offered  = str_contains($saveLock([]), 'name="blogPostPasswordRemove"');
+check('an ordinary save keeps the post password', $offered && password_verify('first', $hashOf()));
+$saveLock(['blogPostPassword' => 'second', 'blogPostPasswordRemove' => '1']);
+check('a new post password wins over removing it', password_verify('second', $hashOf()));
+$saveLock(['blogPostPasswordRemove' => '1']);
+[, , $b] = req('GET', $base . date('/Y/m/', (int) $lockRec['date']) . 'locked-awhile');
+check('a post password can be taken off', $hashOf() === '' && str_contains($b, 'SENTINEL-AWHILE'));
+check('a post with no password offers no removing', !str_contains($saveLock([]), 'name="blogPostPasswordRemove"'));
+$blog->deleteById($lockId);
+
 // Publishing the failing 'Lint Me' draft is refused and routed to the editor;
 // the post stays a draft (still hidden from the public homepage).
 [, , $b] = req('GET', "$base/dashboard", $authed);
