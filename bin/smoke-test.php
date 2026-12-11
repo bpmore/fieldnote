@@ -1674,6 +1674,69 @@ preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
 [, , $b2] = req('GET', "$base/");
 check('palette reset clears overrides', $s === 302 && !str_contains($b2, 'palette.css?'), "status $s");
 
+// --------------------------------------------- scripts hidden in a post --
+
+// Abbreviations (*[NAME]: meaning) reached the page unescaped, safe mode or
+// not. The second pair needs no quotes or brackets at all: one meaning names
+// the other abbreviation, so a naive second pass rewrites the first's title.
+$xssRec = $blog->insert([
+    'title' => 'Abbreviations', 'slug' => 'abbreviations', 'author' => 'Tester',
+    'date' => time(), 'publishedAt' => time(), 'draft' => false, 'password' => '', 'tags' => [],
+    'content' => implode("\n", [
+        '*[HTML]: x"><script>alert("smuggled")</script>',
+        '*[ONE]: a TWO b',
+        '*[TWO]: onmouseover=alert(2) x',
+        '*[CSS]: Cascading "Style" Sheets',
+        '*[br]: broken',
+        '',
+        'HTML then ONE then CSS &copy; here.  ',
+        'After the break.',
+    ]),
+]);
+$xssSource = [];
+[$s, , $xssSource['the page']] = req('GET', $base . date('/Y/m/', (int) $xssRec['date']) . 'abbreviations');
+check('abbreviation fixture renders', $s === 200, "status $s");
+[, , $b] = req('GET', "$base/feed");
+foreach (@simplexml_load_string($b)->channel->item ?? [] as $item) {
+    if ((string) $item->title === 'Abbreviations') {
+        $xssSource['the RSS feed'] = (string) $item->description;
+    }
+}
+[, , $b] = req('GET', "$base/feed.json");
+foreach (json_decode($b, true)['items'] ?? [] as $item) {
+    if ($item['title'] === 'Abbreviations') {
+        $xssSource['the JSON feed'] = $item['content_html'];
+    }
+}
+foreach (['the page', 'the RSS feed', 'the JSON feed'] as $where) {
+    // Parsed, not searched: what matters is what a browser would build.
+    $dom = new DOMDocument();
+    @$dom->loadHTML('<?xml encoding="UTF-8">' . ($xssSource[$where] ?? '') . ' ');
+    $abbr = [];
+    $bad  = [];
+    foreach ($dom->getElementsByTagName('*') as $el) {
+        if ($el->nodeName === 'script' && str_contains($el->textContent, 'smuggled')) {
+            $bad[] = 'script';
+        }
+        foreach ($el->attributes as $attr) {
+            if (str_starts_with($attr->name, 'on')) {
+                $bad[] = $attr->name;
+            }
+        }
+        if ($el->nodeName === 'abbr') {
+            $abbr[$el->textContent] = $el->getAttribute('title');
+        }
+    }
+    check("a post cannot hide a script in an abbreviation in $where", isset($xssSource[$where]) && $bad === [], implode(', ', $bad));
+    check(
+        "abbreviations still work in $where",
+        ($abbr['CSS'] ?? '') === 'Cascading "Style" Sheets' && ($abbr['ONE'] ?? '') === 'a TWO b'
+            && str_contains($dom->textContent, "\u{a9} here") && $dom->getElementsByTagName('br')->length > 0,
+        json_encode($abbr)
+    );
+}
+$blog->deleteById((int) $xssRec['_id']);
+
 // ------------------------------------------------- settings validation --
 
 // The gate has to run on what gets STORED, not on what was posted: the
