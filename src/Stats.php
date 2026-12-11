@@ -110,6 +110,10 @@ final class Stats
      * Drop day state from previous days (the privacy guarantee) and aggregate
      * files older than 90 days (retention).
      *
+     * Run from bootstrap too, on a clock. The first counted view of a new day
+     * may be a long time coming: switch stats off, or go a month with no
+     * readers, and the last day's salt sat on disk throughout.
+     *
      * The two legacy shapes go unconditionally, today's included: a salt that
      * lives in `.salt-<date>` is one this class no longer reads, so keeping it
      * would be keeping a raw salt around for nothing. The visible cost is that
@@ -117,7 +121,7 @@ final class Stats
      * already visited can be counted once more. Nothing carries across days
      * either way, which is the point of the design.
      */
-    private function prune(): void
+    public function prune(): void
     {
         $today = date('Y-m-d');
         foreach (glob($this->dir . '/.day-*.json') ?: [] as $file) {
