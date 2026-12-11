@@ -30,6 +30,14 @@ define('FN_UPLOAD_DIR', getenv('FN_UPLOAD_DIR') ?: FN_ROOT . '/public/uploads');
 
 require FN_ROOT . '/vendor/autoload.php';
 
+// Ours ahead of Composer's, which has a script hole. Themes ask for this class
+// by name, so swapping it here covers all of them, yours included.
+spl_autoload_register(static function (string $class): void {
+    if ($class === 'ParsedownExtra') {
+        require FN_ROOT . '/lib/ParsedownExtra.php';
+    }
+}, true, true);
+
 Security::startSession();
 Security::sendBaseHeaders();
 
