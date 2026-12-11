@@ -45,7 +45,8 @@ require __DIR__ . '/header.php';
         Will create <strong><?= count($toCreate) ?></strong> post(s) and import
         <strong><?= $images ?></strong> image(s); <strong><?= $toSkip ?></strong> skipped
         (slug already exists). <strong><?= count($toCreate) - $asDrafts ?></strong> will be public
-        and <strong><?= $asDrafts ?></strong> will be drafts. Nothing has been written yet.
+        and <strong><?= $asDrafts ?></strong> will be drafts.
+        <?= !empty($analysis['profile']) ? 'Your profile page will be restored.' : '' ?> Nothing has been written yet.
     </div>
     <?php if ($analysis['errors'] !== []): ?>
         <div class="alert alert-warning" role="alert">
@@ -73,7 +74,7 @@ require __DIR__ . '/header.php';
             <?php endforeach; ?>
         </tbody>
     </table>
-    <?php if ($toCreate !== []): ?>
+    <?php if ($toCreate !== [] || !empty($analysis['profile'])): ?>
         <form method="post" action="<?= e($router->generate('importConfirm')) ?>" class="d-inline">
             <?= csrf_field() ?>
             <button type="submit" class="btn btn-primary">Import <?= count($toCreate) ?> post(s)</button>

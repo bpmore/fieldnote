@@ -43,11 +43,15 @@ final class Porter
      */
     private const INLINE_IMAGE = '~(?<![\w.])(?:https?://[^\s/()<>"\']+)?(?:/[\w.-]+){0,8}?/uploads/((?:[\w-]+/)*[\w.-]+\.(?:jpe?g|png|gif))~i';
 
+    /** The profile page in an export. Named so that no other tool's zip has one. */
+    private const PROFILE_ENTRY = 'pages/fieldnote-profile.md';
+
     public function __construct(
         private Store $blogStore,
         private Store $imageStore,
         private ImageHandler $images,
         private string $uploadDir,
+        private Store $pagesStore,
     ) {
     }
 
@@ -84,13 +88,7 @@ final class Porter
             // Images inside the writing. Platform imports store these as plain
             // files with no image record, so the featured image above is not
             // the only picture a post can lose.
-            preg_match_all(self::INLINE_IMAGE, (string) ($post['content'] ?? ''), $inline);
-            foreach (array_unique($inline[1] ?? []) as $rel) {
-                $disk = $this->images->absolutePath($rel);
-                if ($disk !== null && is_file($disk)) {
-                    $zip->addFile($disk, 'uploads/' . $rel);
-                }
-            }
+            $this->addInlineImages($zip, (string) ($post['content'] ?? ''));
             $meta = [
                 'title'         => (string) ($post['title'] ?? ''),
                 'slug'          => (string) ($post['slug'] ?? ''),
@@ -107,6 +105,14 @@ final class Porter
             $zip->addFromString($name, self::emitFrontmatter($meta) . (string) ($post['content'] ?? '') . "\n");
         }
 
+        $profile = (string) ($this->pagesStore->findOneBy(['key', '=', 'profile'])['content'] ?? '');
+        if (trim($profile) !== '') {
+            $this->addInlineImages($zip, $profile);
+            // Marked a draft for the sake of older versions, which know no
+            // better than to import it as a post.
+            $zip->addFromString(self::PROFILE_ENTRY, self::emitFrontmatter(['title' => 'Profile page', 'draft' => true]) . $profile . "\n");
+        }
+
         // Informational snapshot of the site config. Import ignores it (the
         // target install already ran setup); secrets never leave the server.
         $cfg = $siteConfig;
@@ -117,12 +123,47 @@ final class Porter
         return $path;
     }
 
+    /** Add the uploads a piece of writing shows to an export. */
+    private function addInlineImages(\ZipArchive $zip, string $content): void
+    {
+        preg_match_all(self::INLINE_IMAGE, $content, $inline);
+        foreach (array_unique($inline[1] ?? []) as $rel) {
+            $disk = $this->images->absolutePath($rel);
+            if ($disk !== null && is_file($disk)) {
+                $zip->addFile($disk, 'uploads/' . $rel);
+            }
+        }
+    }
+
     // ------------------------------------------------------------- import --
+
+    /**
+     * The profile page in an archive: its text, and why it cannot come in.
+     * Read by the dry run and the import alike, so they cannot disagree.
+     *
+     * @return array{0:string,1:string} [text, '' or the reason to leave it]
+     */
+    private function profileIn(\ZipArchive $zip): array
+    {
+        $stat = $zip->statName(self::PROFILE_ENTRY);
+        if ($stat === false || $stat['size'] > self::MAX_MD_BYTES) {
+            return ['', 'none'];
+        }
+        $text = rtrim(self::parseFrontmatter((string) $zip->getFromName(self::PROFILE_ENTRY))[1], "\n");
+        $have = $this->pagesStore->findOneBy(['key', '=', 'profile']);
+        return [$text, match (true) {
+            trim($text) === ''                            => 'none',
+            trim((string) ($have['content'] ?? '')) !== '' => 'Profile page: skipped (this site already has one)',
+            // It shows as soon as it is saved, so it meets the same bar.
+            ContentLint::check($text) !== []              => 'Profile page: skipped (it fails the accessibility check)',
+            default                                       => '',
+        }];
+    }
 
     /**
      * Inspect a zip without changing anything (the dry-run screen).
      *
-     * @return array{posts: list<array{file:string,title:string,slug:string,draft:bool,collision:bool,image:string,a11y:list<string>}>, errors: list<string>}
+     * @return array{posts: list<array{file:string,title:string,slug:string,draft:bool,collision:bool,image:string,a11y:list<string>}>, errors: list<string>, profile: bool}
      */
     /**
      * Walk the markdown posts in an open archive, newest concern first: the
@@ -144,7 +185,7 @@ final class Porter
         $members = min($zip->numFiles, self::MAX_MEMBERS);
         for ($i = 0; $i < $members && $seen < self::MAX_ENTRIES; $i++) {
             $name = (string) $zip->getNameIndex($i);
-            if (!preg_match('/\.md$/i', $name) || str_ends_with($name, '/')) {
+            if (!preg_match('/\.md$/i', $name) || $name === self::PROFILE_ENTRY) {
                 continue;
             }
             $stat = $zip->statIndex($i);
@@ -180,11 +221,15 @@ final class Porter
                 'a11y'      => $post['a11y'],
             ];
         }
+        [, $whyNot] = $this->profileIn($zip);
         $zip->close();
-        if ($posts === [] && $errors === []) {
+        if ($whyNot !== '' && $whyNot !== 'none') {
+            $errors[] = $whyNot;
+        }
+        if ($posts === [] && $errors === [] && $whyNot !== '') {
             $errors[] = 'No .md files found in the archive.';
         }
-        return ['posts' => $posts, 'errors' => $errors];
+        return ['posts' => $posts, 'errors' => $errors, 'profile' => $whyNot === ''];
     }
 
     /**
@@ -241,6 +286,19 @@ final class Porter
 
             $this->blogStore->insert($record);
             $created++;
+        }
+
+        [$profile, $whyNot] = $this->profileIn($zip);
+        if ($whyNot === '') {
+            $alreadyRestored = count($restored);
+            $profile = $this->restoreInlineImages($zip, $profile, 'Profile page', $restored, $errors);
+            $importedImages += count($restored) - $alreadyRestored;
+            $have = $this->pagesStore->findOneBy(['key', '=', 'profile']);
+            if ($have === null) {
+                $this->pagesStore->insert(['key' => 'profile', 'content' => $profile, 'revisions' => [], 'updatedAt' => time()]);
+            } else {
+                $this->pagesStore->updateById((int) $have['_id'], ['content' => $profile, 'updatedAt' => time()]);
+            }
         }
         $zip->close();
         return ['created' => $created, 'skipped' => $skipped, 'images' => $importedImages, 'errors' => $errors];
