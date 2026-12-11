@@ -718,6 +718,29 @@ check('scheduler does not publish a failing draft', !str_contains($b, 'Bad Sched
 [, , $b] = req('GET', "$base/dashboard", $authed);
 check('dashboard flags the held scheduled post', str_contains($b, 'Bad Schedule') && str_contains($b, 'scheduled publish held'));
 
+// ----------------------------------------------------- readers' cookies --
+
+// A reader gets no cookie. Anyone with a form in front of them has to.
+$cookied = [];
+foreach (['/', '/hello-world', '/post/1', '/feed', '/sitemap.xml', '/no-such-page', '/themes/zen/theme.css', '/admin/session', '/dashboard'] as $path) {
+    [, $h] = req('GET', $base . $path);
+    isset($h['set-cookie']) && $cookied[] = $path;
+}
+check('a reader is given no cookie', $cookied === [], implode(', ', $cookied));
+[, $h] = req('GET', "$base/");
+check('and a page is still not for shared caches', ($h['cache-control'] ?? '') === 'private, no-cache', $h['cache-control'] ?? 'none');
+[, $h] = req('GET', "$base/login");
+check('the login form comes with a cookie', str_contains($h['set-cookie'] ?? '', 'fieldnote_sess=') && str_contains($h['cache-control'] ?? '', 'no-store'));
+$reader = $browser();
+[, $h] = req('GET', "$base/post/locked-post", $reader);
+$lockedUrl = $base . parse_url($h['location'] ?? '/', PHP_URL_PATH);
+[, , $b] = req('GET', $lockedUrl, $reader);
+preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+[$s, $h] = req('POST', $lockedUrl, $reader + ['body' => http_build_query(['csrf_token' => $m[1] ?? '', 'password' => 'wrong'])]);
+check('a locked post still takes a password', isset($m[1]) && $s === 200, "status $s");
+[$s] = req('POST', $lockedUrl, $browser() + ['body' => http_build_query(['csrf_token' => $m[1] ?? '', 'password' => 'wrong'])]);
+check('but not from a stranger to that form', $s === 419, "status $s");
+
 // --------------------------------------------------------------- passkeys --
 
 // A logged-out visitor session (cookie reuse matters: the CSRF token and

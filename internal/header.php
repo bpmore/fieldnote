@@ -5,6 +5,8 @@ use Fieldnote\Security;
 // All internal markup is ours and self-hosted, so these pages run under a
 // strict CSP (no inline scripts or styles). Must be sent before any output.
 Security::sendAdminCsp();
+// Nor can a session, and every form on these pages needs its token.
+Security::startSession();
 
 $base = e($siteConfig['basePath']);
 ?>

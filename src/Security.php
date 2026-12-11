@@ -216,8 +216,28 @@ final class Security
     }
 
     /**
-     * Start the session with hardened cookie parameters.
+     * Pick up the session of a browser that has one, or is sending a form.
+     *
+     * A reader needs no session, and used to be handed a cookie for one with
+     * every page, feed and stylesheet. The pages with a form on them start
+     * theirs in internal/header.php.
+     *
      * Must run before any output and before routing.
+     */
+    public static function resumeSession(): void
+    {
+        if (isset($_COOKIE[self::SESSION_NAME]) || ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
+            self::startSession();
+            return;
+        }
+        // Starting a session also told caches to keep their hands off. Still
+        // true: the same address shows its owner more than it shows a reader.
+        header('Cache-Control: private, no-cache');
+    }
+
+    /**
+     * Start the session with hardened cookie parameters.
+     * Must run before any output.
      */
     public static function startSession(): void
     {
@@ -238,7 +258,7 @@ final class Security
             'samesite' => 'Lax',
         ]);
 
-        session_name('fieldnote_sess');
+        session_name(self::SESSION_NAME);
         session_start();
     }
 
@@ -252,6 +272,8 @@ final class Security
             session_regenerate_id(true);
         }
     }
+
+    private const SESSION_NAME = 'fieldnote_sess';
 
     /** Current session epoch from config, set at bootstrap. */
     private static string $sessionEpoch = '';
@@ -312,6 +334,7 @@ final class Security
      */
     public static function csrfToken(): string
     {
+        self::startSession(); // a token nobody remembers would never match
         if (empty($_SESSION['csrf_token'])) {
             $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
         }
