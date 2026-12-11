@@ -2,9 +2,9 @@
 FROM php:8.3-apache
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libpng-dev libjpeg-dev libfreetype-dev libonig-dev unzip \
+        libpng-dev libjpeg-dev libfreetype-dev libonig-dev libzip-dev libicu-dev unzip \
     && docker-php-ext-configure gd --with-freetype --with-jpeg \
-    && docker-php-ext-install -j"$(nproc)" gd mbstring \
+    && docker-php-ext-install -j"$(nproc)" gd mbstring zip intl \
     && rm -rf /var/lib/apt/lists/*
 
 RUN a2enmod rewrite headers

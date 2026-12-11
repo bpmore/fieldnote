@@ -1,0 +1,14 @@
+# The site's own content and secrets are mounted when the container runs. Left
+# out of this list, they were baked into the image: posts, password hash, all.
+data/*
+public/uploads/*
+!public/uploads/.htaccess
+
+# Rebuilt inside, or not needed there.
+.git
+.github
+.claude
+.gstack
+vendor
+screenshots
+.DS_Store
