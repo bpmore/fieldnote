@@ -189,8 +189,26 @@ function fn_slugify(string $title): string
     if (is_string($ascii) && $ascii !== '') {
         $slug = strtolower($ascii);
     }
+    // A script with no Latin letters has nothing left to make a slug from, and
+    // every such title came out as "post". Spelled out in Latin letters where
+    // ext-intl is there to do it; otherwise marked with a fingerprint of the
+    // title, so that at least no two titles share an address.
+    $mark = '';
+    if (preg_match('/[^\p{Latin}\P{L}]/u', $title) === 1) {
+        $latin = function_exists('transliterator_transliterate')
+            ? (string) @transliterator_transliterate('Any-Latin; Latin-ASCII', $title)
+            : '';
+        // Marks that stand for a sound, such as a soft sign, not a word break.
+        $latin = strtolower(preg_replace("/['\"`\x{2B0}-\x{2FF}\x{2018}\x{2019}]+/u", '', $latin) ?? '');
+        if (preg_match('/[a-z]/', $latin)) {
+            $slug = $latin;
+        } else {
+            $mark = '-' . substr(sha1($title), 0, 8);
+        }
+    }
     $slug = preg_replace('/[^a-z0-9]+/', '-', $slug) ?? '';
-    $slug = trim(substr(trim($slug, '-'), 0, 80), '-');
+    $slug = trim(substr(trim($slug, '-'), 0, 80 - strlen($mark)), '-');
+    $slug = ($slug === '' && $mark !== '' ? 'post' : $slug) . $mark;
     if ($slug === '') {
         return 'post';
     }

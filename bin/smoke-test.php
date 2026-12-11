@@ -1190,6 +1190,72 @@ if (!class_exists(ZipArchive::class)) {
         $blog->deleteById($id);
     }
 
+    // Titles with no Latin letters all became the slug "post", and an import
+    // takes a slug it has already seen to mean a post it already has.
+    $runImport = static function (string $file) use ($base, $authed): string {
+        [, , $b] = req('GET', "$base/admin/import", $authed);
+        preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+        [, , $b] = req('POST', "$base/admin/import", $authed + ['body' => [
+            'csrf_token' => $m[1], 'importZip' => new CURLFile($file, 'application/octet-stream', basename($file)),
+        ]]);
+        if (preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m)) {
+            req('POST', "$base/admin/import/confirm", $authed + ['body' => 'csrf_token=' . $m[1]]);
+        }
+        [, , $b] = req('GET', "$base/dashboard", $authed);
+        return preg_match('/Import finished: (\d+) created,\s+\d+ image\(s\),\s+(\d+) skipped/', $b, $m) ? "$m[1] created, $m[2] skipped" : 'nothing to create';
+    };
+    $titles  = ['Привіт, світе', 'Доброго ранку', 'Думки 2024', 'Мрії 2024', '日本語のタイトル', 'مرحبا بالعالم', '🎉', '🎈'];
+    $langZip = "$tmp/languages.zip";
+    $z = new ZipArchive();
+    $z->open($langZip, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    foreach ($titles as $i => $title) {
+        $z->addFromString("lang-$i.md", "---\ntitle: \"$title\"\ntags: [новини, погода]\n---\n\nPost number $i.\n");
+    }
+    $z->addFromString('copy/lang-0.md', "---\ntitle: \"$titles[0]\"\ntags: [новини, погода]\n---\n\nPost number 0.\n"); // the same post twice
+    $z->close();
+    $first  = $runImport($langZip);
+    $again  = $runImport($langZip);
+    $stored = [];
+    foreach ((new Store('blog', $tmp . '/data/siteDatabase', ['timeout' => false, 'auto_cache' => false]))->findAll() as $row) {
+        if (in_array($row['title'], $titles, true)) {
+            $stored[$row['slug']] = $row;
+        }
+    }
+    check('posts in other alphabets all import', $first === '8 created, 1 skipped' && count($stored) === count($titles), $first . '; ' . implode(', ', array_keys($stored)));
+    check('importing them again duplicates nothing', $again === 'nothing to create', $again);
+    $langTags = array_values($stored)[0]['tags'] ?? [];
+    check('tags in other alphabets stay apart', count($langTags) === 2 && preg_grep('/^[a-z0-9-]+$/', $langTags) === $langTags, json_encode($langTags));
+    $opened = array_filter($stored, static fn (array $p): bool => req('GET', $base . date('/Y/m/', (int) $p['date']) . $p['slug'])[0] !== 200);
+    check('and every one can be opened', $stored !== [] && $opened === [], implode(', ', array_keys($opened)));
+    foreach ($stored as $row) {
+        $blog->deleteById((int) $row['_id']);
+    }
+
+    // Text that is not UTF-8 cannot be stored, and used to stop an import
+    // partway through, leaving some posts in and some out.
+    $oldZip = "$tmp/old-text.zip";
+    $z = new ZipArchive();
+    $z->open($oldZip, ZipArchive::CREATE | ZipArchive::OVERWRITE);
+    $z->addFromString('a-fine.md', "Fine.\n");
+    $z->addFromString('b-old.md', "---\ntitle: Caf\xE9 notes\n---\n\n\x93Na\xEFve\x94 r\xE9sum\xE9.\n");
+    $z->addFromString('c-wide.md', "\xFF\xFE" . mb_convert_encoding("---\ntitle: Wide notes\n---\n\nNaïve.\n", 'UTF-16LE', 'UTF-8'));
+    $z->addFromString("d-caf\xE9.md", "Named the old way.\n");
+    $z->addFromString('e-last.md', "Last.\n");
+    $z->close();
+    $old  = $runImport($oldZip);
+    $text = [];
+    foreach ((new Store('blog', $tmp . '/data/siteDatabase', ['timeout' => false, 'auto_cache' => false]))->findAll() as $row) {
+        if (preg_match('/^(a-fine|Café notes|Wide notes|d-caf.*|e-last)$/u', (string) $row['title'])) {
+            $text[$row['title']] = $row['content'];
+            $blog->deleteById((int) $row['_id']);
+        }
+    }
+    check(
+        'text in an old encoding imports in full, and legibly',
+        $old === '5 created, 0 skipped' && ($text['Café notes'] ?? '') === '“Naïve” résumé.' && ($text['Wide notes'] ?? '') === 'Naïve.',
+        $old . ' ' . json_encode($text, JSON_UNESCAPED_UNICODE)
+    );
+
     // WordPress (WXR): HTML body -> Markdown, accessibility report on the
     // dry-run, posts land as drafts. No remote images, so no network in CI.
     $wxr = "$tmp/wp.xml";
