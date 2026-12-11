@@ -1886,12 +1886,17 @@ function fn_hash_post_password(string $submitted, string $existingHash): string
  */
 function fn_resolve_image(ImageHandler $images, ?array $file, string $url): ?string
 {
+    $url  = trim($url);
+    $path = null;
     if ($file !== null && ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_OK && ($file['name'] ?? '') !== '') {
-        return $images->storeUpload($file);
+        $path = $images->storeUpload($file);
+    } elseif ($url !== '') {
+        $path = $images->storeFromUrl($url);
+    } elseif (($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        return null; // none was asked for
     }
-    $url = trim($url);
-    if ($url !== '') {
-        return $images->storeFromUrl($url);
+    if ($path === null) {
+        $_SESSION['image_refused'] = true; // the post saves without it; say so
     }
-    return null;
+    return $path;
 }

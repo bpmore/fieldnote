@@ -1935,6 +1935,42 @@ for ($i = 12; $i < 50; $i++) {
 }
 check('a damaged orientation note does not lose the photo', $broken === [], implode('; ', array_slice($broken, 0, 3)));
 
+// A big photo is a small file that opens up to more memory than PHP allows by
+// default. Dying there lost the post along with the photo. Run apart from this
+// process, which has no limit, so that the limit is real.
+$php = static fn (string $flags, string $code, string ...$args): string => trim((string) shell_exec(
+    escapeshellarg(PHP_BINARY) . " $flags -r " . escapeshellarg($code) . ' -- ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1'
+));
+$php('-d memory_limit=-1', '$i = imagecreatetruecolor(8000, 6000); imagejpeg($i, $argv[1], 50);', "$tmp/big.jpg");
+// 50000 x 50000, or so it says.
+$ihdr = 'IHDR' . pack('NN', 50000, 50000) . "\x08\x02\x00\x00\x00";
+file_put_contents("$tmp/bomb.png", "\x89PNG\r\n\x1a\n" . pack('N', 13) . $ihdr . pack('N', crc32($ihdr)));
+$keep = 'require $argv[1] . "/vendor/autoload.php"; require_once $argv[1] . "/src/ImageHandler.php";'
+    . '$kept = (new Fieldnote\ImageHandler($argv[2], "/uploads"))->storeLocalFile($argv[3]);'
+    . 'echo $kept === null ? "refused" : implode("x", array_slice(getimagesize("$argv[2]/$kept"), 0, 2));';
+$got = $php('-d memory_limit=128M', $keep, $root, "$tmp/uploads", "$tmp/big.jpg");
+check('a 48 megapixel photo is kept', $got === '8000x6000', substr($got, 0, 120));
+$got = $php('-d memory_limit=128M -d disable_functions=ini_set', $keep, $root, "$tmp/uploads", "$tmp/big.jpg");
+check('or turned away, where there is no room for it', $got === 'refused', substr($got, 0, 120));
+$got = $php('-d memory_limit=128M', $keep . 'echo " ", ini_get("memory_limit");', $root, "$tmp/uploads", "$tmp/bomb.png");
+check('a picture claiming an absurd size is turned away', $got === 'refused 128M', substr($got, 0, 120));
+
+// Turned away, the post still saves, and says what happened.
+file_put_contents("$tmp/not-a-picture.png", 'nothing of the kind');
+$saveWith = static function (?string $file) use ($base, $authed, $csrfFor): string {
+    req('POST', "$base/write", $authed + ['body' => [
+        'csrf_token' => $csrfFor("/write"), 'blogPostTitle' => 'Picture Post', 'blogPostAuthor' => 'Tester', 'blogPostContent' => 'Words.',
+    ] + ($file === null ? [] : ['imageUpload' => new CURLFile($file, 'image/png', 'p.png')])]);
+    return req('GET', "$base/dashboard", $authed)[2];
+};
+$told  = str_contains($saveWith("$tmp/not-a-picture.png"), 'without the new picture');
+$quiet = !str_contains($saveWith(null), 'without the new picture');
+$saved = $blog->findBy(['title', '=', 'Picture Post']);
+check('a post whose picture is refused is saved, and says so', $told && $quiet && count($saved) === 2, count($saved) . ' saved');
+foreach ($saved as $row) {
+    $blog->deleteById((int) $row['_id']);
+}
+
 // --------------------------------------------- scripts hidden in a post --
 
 // Abbreviations (*[NAME]: meaning) reached the page unescaped, safe mode or
