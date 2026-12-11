@@ -11,8 +11,10 @@
 # Fieldnote's copy of 0.8.1, loaded in place of Composer's (see bootstrap.php)
 # so that every theme gets it, including ones people wrote themselves.
 #
-# The only change is unmarkedText(). Upstream pastes an abbreviation's meaning
-# into the page unescaped, safe mode or not, which let a post run scripts.
+# Two changes. unmarkedText(): upstream pastes an abbreviation's meaning into
+# the page unescaped, safe mode or not, which let a post run scripts. And
+# buildFootnoteElement(): upstream's footnotes come out as visible HTML code in
+# safe mode, which is the only mode here.
 #
 # Why not upstream 0.9.0: it fixes this, but needs Parsedown 1.8, whose safe
 # mode prints entities like &copy; as literal text and drops any run of text
@@ -458,7 +460,7 @@ class ParsedownExtra extends Parsedown
 
             foreach ($numbers as $number)
             {
-                $backLinksMarkup .= ' <a href="#fnref'.$number.':'.$definitionId.'" rev="footnote" class="footnote-backref">&#8617;</a>';
+                $backLinksMarkup .= ' <a href="#fnref'.$number.':'.self::escape($definitionId).'" rev="footnote" class="footnote-backref">&#8617;</a>';
             }
 
             $backLinksMarkup = substr($backLinksMarkup, 1);
@@ -478,6 +480,10 @@ class ParsedownExtra extends Parsedown
                 'name' => 'li',
                 'attributes' => array('id' => 'fn:'.$definitionId),
                 'rawHtml' => "\n".$text."\n",
+                // Our change: without this, safe mode prints the HTML instead.
+                // It is our own parser's output, already made safe, and the
+                // label above is escaped for the same reason.
+                'allowRawHtmlInSafeMode' => true,
             );
         }
 

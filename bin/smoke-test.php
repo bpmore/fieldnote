@@ -1998,6 +1998,54 @@ foreach (['the page', 'the RSS feed', 'the JSON feed'] as $where) {
 }
 $blog->deleteById((int) $xssRec['_id']);
 
+// Footnotes showed their own HTML as text. Letting it through as HTML is only
+// safe if the note is, and so is its label, which goes into a link.
+$noteRec = $blog->insert([
+    'title' => 'Footnotes', 'slug' => 'footnotes', 'author' => 'Tester',
+    'date' => time(), 'publishedAt' => time(), 'draft' => false, 'password' => '', 'tags' => [],
+    'content' => implode("\n", [
+        'One[^1] and again[^1]. Two[^x"><script>smuggled()</script>]. Three[^y" onclick="smuggled()]. Four[^tags]. Five[^link].',
+        '',
+        '[^1]: A *plain* note & a [link](https://example.com/).',
+        '[^x"><script>smuggled()</script>]: Two.',
+        '[^y" onclick="smuggled()]: Three.',
+        '[^tags]: Four <img src=x onerror=smuggled()> <script>smuggled()</script>',
+        '[^link]: Five [click](javascript:smuggled())',
+    ]),
+]);
+[$s, , $b] = req('GET', $base . date('/Y/m/', (int) $noteRec['date']) . 'footnotes');
+$dom = new DOMDocument();
+@$dom->loadHTML('<?xml encoding="UTF-8">' . $b);
+$xp    = new DOMXPath($dom);
+$notes = $xp->query('//div[@class="footnotes"]/ol/li');
+$first = $notes->item(0);
+check(
+    'footnotes read as notes, not as code',
+    $s === 200 && $notes->length === 5
+        && str_starts_with(trim((string) $first?->textContent), 'A plain note & a link.')
+        && $xp->query('.//em', $first)->length === 1
+        && $xp->query('.//a[@href="https://example.com/"]', $first)->length === 1
+        && $xp->query('.//a[@class="footnote-backref"]', $first)->length === 2,
+    "status $s, {$notes->length} notes: " . trim((string) $first?->textContent)
+);
+$links = [];
+foreach ($xp->query('//a[starts-with(@href, "#fn")]/@href') as $href) {
+    $id = rawurldecode(substr($href->value, 1)); // as a browser looks it up
+    $xp->query('//*[@id=' . "concat('', '" . str_replace("'", "',\"'\",'", $id) . "')]")->length === 1 || $links[] = $id;
+}
+check('every footnote link leads somewhere', $notes->length > 0 && $links === [], implode(', ', $links));
+$bad = [];
+foreach ($dom->getElementsByTagName('*') as $el) {
+    $el->nodeName === 'script' && str_contains($el->textContent, 'smuggled') && $bad[] = 'script';
+    foreach ($el->attributes as $attr) {
+        if (str_starts_with($attr->name, 'on') || preg_match('/^\s*javascript:/i', $attr->value)) {
+            $bad[] = $attr->name;
+        }
+    }
+}
+check('a post cannot hide a script in a footnote', $bad === [], implode(', ', $bad));
+$blog->deleteById((int) $noteRec['_id']);
+
 // ------------------------------------------------- settings validation --
 
 // The gate has to run on what gets STORED, not on what was posted: the
