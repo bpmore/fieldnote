@@ -2025,6 +2025,107 @@ check('a spent recovery code is refused', $s === 302 && !str_contains($h['locati
 
 $clearThrottle();
 
+// ---------------------------------------------------- settings vs OPcache --
+
+// config.php is loaded with require, so OPcache can hand a request the copy
+// it compiled before the last save. That undid saves made in quick succession
+// and left an old password working. Needs its own server: this one never
+// re-checks files on disk, the strictest setting a real host uses, and every
+// config flip above is made from this process, which that server cannot see.
+if (!extension_loaded('Zend OPcache')) {
+    echo "! OPcache missing — stale-settings checks skipped\n";
+} else {
+    $ocDir = $tmp . '/opcache';
+    mkdir($ocDir . '/data', 0750, true);
+    mkdir($ocDir . '/uploads', 0755, true);
+    do {
+        $ocPort = random_int(49152, 60000);
+        $probe  = @fsockopen('127.0.0.1', $ocPort, $errno, $errstr, 0.2);
+        $probe && fclose($probe);
+    } while ($probe !== false);
+    $ocBase   = "http://127.0.0.1:$ocPort";
+    $ocCfg    = $ocDir . '/data/config.php';
+    $ocConfig = array_merge(Fieldnote\Config::DEFAULTS, [
+        'name' => 'Before', 'domain' => $ocBase, 'template' => 'gazette', 'timezone' => 'UTC',
+        'password' => password_hash('old-pass', PASSWORD_DEFAULT), 'sessionEpoch' => 'old',
+    ]);
+    fn_smoke_write_cfg($ocCfg, $ocConfig);
+    // file_update_protection=0: otherwise a config under two seconds old is
+    // never cached, and these checks would pass without testing anything.
+    $ocPid = (int) shell_exec(sprintf(
+        'PHP_CLI_SERVER_WORKERS=4 FN_DATA_DIR=%s FN_UPLOAD_DIR=%s php -d opcache.enable=1 -d opcache.validate_timestamps=0 -d opcache.file_update_protection=0 -d session.save_path=%s -d session.serialize_handler=php -S 127.0.0.1:%d -t %s %s > %s 2>&1 & echo $!',
+        escapeshellarg($ocDir . '/data'),
+        escapeshellarg($ocDir . '/uploads'),
+        escapeshellarg($sessionDir),
+        $ocPort,
+        escapeshellarg($root . '/public'),
+        escapeshellarg($root . '/public/index.php'),
+        escapeshellarg($ocDir . '/server.log')
+    ));
+    // Children first, as in $teardown above, and for the same reason.
+    register_shutdown_function(static function () use ($ocPid): void {
+        if ($ocPid > 0) {
+            shell_exec("pkill -P $ocPid 2>/dev/null; kill $ocPid 2>/dev/null");
+        }
+    });
+    for ($i = 0; $i < 50 && !($sock = @fsockopen('127.0.0.1', $ocPort, $errno, $errstr, 0.2)); $i++) {
+        usleep(100_000);
+    }
+    $sock && fclose($sock);
+
+    // The control: change the file behind the app's back. A server that is
+    // really caching must not notice.
+    req('GET', "$ocBase/");
+    fn_smoke_write_cfg($ocCfg, array_merge($ocConfig, ['name' => 'Edited']));
+    [, , $b] = req('GET', "$ocBase/");
+    $caching = str_contains($b, 'Before');
+    fn_smoke_write_cfg($ocCfg, $ocConfig);
+
+    if (!$caching) {
+        echo "! OPcache is not caching here — stale-settings checks skipped\n";
+    } else {
+        $owner = $session('isAuthenticated|b:1;sessionEpoch|s:3:"old";');
+        $other = $session('isAuthenticated|b:1;sessionEpoch|s:3:"old";');
+        [, , $b] = req('GET', "$ocBase/dashboard", $owner);
+        preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+        $ocToken = $m[1] ?? '';
+        $apply   = static fn (string $theme): array => req('POST', "$ocBase/admin/themes/apply", $owner + [
+            'body' => http_build_query(['csrf_token' => $ocToken, 'theme' => $theme]),
+        ]);
+
+        $apply('zen');
+        [, , $b] = req('GET', "$ocBase/");
+        check('a saved setting shows on the very next page', str_contains($b, '/themes/zen/'));
+
+        // Two saves back to back: the second must build on the first.
+        req('POST', "$ocBase/settings", $owner + ['body' => http_build_query([
+            'csrf_token' => $ocToken, 'blogName' => 'After', 'blogDomain' => $ocBase, 'blogTemplate' => 'zen',
+            'blogTimezone' => 'UTC', 'blogI18N' => 'en_US', 'blogPostsPerPage' => '6', 'blogPassword' => 'new-pass',
+        ])]);
+        [$s] = req('GET', "$ocBase/dashboard", $owner);
+        check('a password change does not log its owner out', $s === 200, "status $s");
+        $apply('noir');
+        $onDisk = require $ocCfg;
+        check(
+            'a second save does not undo the first',
+            $onDisk['name'] === 'After' && $onDisk['template'] === 'noir' && password_verify('new-pass', $onDisk['password']),
+            "name {$onDisk['name']}, template {$onDisk['template']}"
+        );
+        [$s] = req('GET', "$ocBase/dashboard", $other);
+        check('a password change logs other devices out at once', $s === 302, "status $s");
+
+        $tryLogin = static function (string $password) use ($ocBase, $browser): string {
+            $as = $browser();
+            preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', req('GET', "$ocBase/login", $as)[2], $lm);
+            return req('POST', "$ocBase/login", $as + ['body' => http_build_query([
+                'csrf_token' => $lm[1] ?? '', 'blogPassword' => $password,
+            ])])[1]['location'] ?? '';
+        };
+        check('the old password stops working at once', !str_contains($tryLogin('old-pass'), '/dashboard'));
+        check('the new password works at once', str_contains($tryLogin('new-pass'), '/dashboard'));
+    }
+}
+
 // ---------------------------------------------------------------- summary --
 
 if ($failures > 0) {

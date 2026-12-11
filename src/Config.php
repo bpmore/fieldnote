@@ -104,6 +104,17 @@ final class Config
             return false;
         }
         @chmod($tmp, 0640);
-        return rename($tmp, $this->configFile);
+        if (!rename($tmp, $this->configFile)) {
+            return false;
+        }
+        // load() is a require, so OPcache goes on serving the version it
+        // compiled: for a couple of seconds by default, and until PHP restarts
+        // where opcache.validate_timestamps is off. Saves write the whole
+        // array back, so a request holding the old one undoes this save, and a
+        // changed password is not changed until the cache notices.
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($this->configFile, true);
+        }
+        return true;
     }
 }
