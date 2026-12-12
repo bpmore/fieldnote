@@ -141,6 +141,7 @@ final class Porter
     private function eachMarkdownPost(\ZipArchive $zip, array &$errors): \Generator
     {
         $seen    = 0;
+        $slugs   = [];
         $members = min($zip->numFiles, self::MAX_MEMBERS);
         for ($i = 0; $i < $members && $seen < self::MAX_ENTRIES; $i++) {
             $name = (string) $zip->getNameIndex($i);
@@ -153,8 +154,48 @@ final class Porter
                 continue;
             }
             $seen++;
-            yield [$name, $this->entryToPost($name, (string) $zip->getFromIndex($i))];
+            $post = $this->entryToPost($name, self::toUtf8((string) $zip->getFromIndex($i)));
+            $post['slug'] = self::distinctSlug($slugs, $post['slug'], $post['title'] . "\n" . $post['body']);
+            yield [$name, $post];
         }
+    }
+
+    /**
+     * Keep two different posts in one import from sharing a slug. The second
+     * used to be skipped as "already exists" when it did not. Numbered in
+     * archive order, so importing the same thing again gives the same slugs
+     * and still skips them all; a true copy of a post keeps its slug too.
+     *
+     * @param array<string,string> $seen slug => fingerprint of the post there
+     */
+    private static function distinctSlug(array &$seen, string $slug, string $post): string
+    {
+        $print = sha1($post);
+        $base  = $slug;
+        for ($n = 2; isset($seen[$slug]) && $seen[$slug] !== $print; $n++) {
+            $slug = $base . '-' . $n;
+        }
+        $seen[$slug] = $print;
+        return $slug;
+    }
+
+    /**
+     * Text as UTF-8, whatever it arrived as. Posts are stored as JSON, which
+     * refuses anything else: one bad byte used to stop an import halfway.
+     * What is neither UTF-8 nor UTF-16 is almost always Windows-1252.
+     */
+    private static function toUtf8(string $text): string
+    {
+        $from = match (true) {
+            str_starts_with($text, "\xFF\xFE") => 'UTF-16LE',
+            str_starts_with($text, "\xFE\xFF") => 'UTF-16BE',
+            mb_check_encoding($text, 'UTF-8')  => null,
+            default                            => 'Windows-1252',
+        };
+        if ($from === null) {
+            return $text;
+        }
+        return (string) mb_convert_encoding($from === 'Windows-1252' ? $text : substr($text, 2), 'UTF-8', $from);
     }
 
     public function analyze(string $zipPath): array
@@ -317,12 +358,17 @@ final class Porter
      * "a, b" arrived as one tag named "a, b" on one route and two tags on the
      * other. Neither divergence was visible from either side alone.
      *
-     * @param  array<string,mixed> $entry
+     * @param  array<string,mixed>  $entry
+     * @param  array<string,string> $slugs slugs used so far in this import, by reference
      * @return array{slug:string, title:string, author:string, date:int, tags:list<string>, markdown:string, image:string, source:string}
      */
-    private function readEntry(array $entry): array
+    private function readEntry(array $entry, array &$slugs): array
     {
-        $slug = $this->entrySlug($entry);
+        array_walk_recursive($entry, static function (mixed &$value): void {
+            $value = is_string($value) ? self::toUtf8($value) : $value;
+        });
+        $markdown = $this->entryMarkdown($entry);
+        $slug = self::distinctSlug($slugs, $this->entrySlug($entry), ($entry['title'] ?? '') . "\n" . $markdown);
         $tags = $entry['tags'] ?? [];
         // A converter may hand tags over as a list or as one comma string.
         $tags = is_string($tags) ? fn_parse_tags($tags) : (array) $tags;
@@ -345,7 +391,7 @@ final class Porter
                 static fn ($t): string => fn_slugify((string) $t),
                 $tags
             ))), 0, 8),
-            'markdown' => $this->entryMarkdown($entry),
+            'markdown' => $markdown,
             'image'    => $image,
             'source'   => (string) ($entry['source'] ?? $entry['title'] ?? $slug),
         ];
@@ -360,9 +406,9 @@ final class Porter
      */
     public function analyzeEntries(array $entries): array
     {
-        $posts = [];
+        $posts = $slugs = [];
         foreach (array_slice($entries, 0, self::MAX_ENTRIES) as $e) {
-            $entry = $this->readEntry($e);
+            $entry = $this->readEntry($e, $slugs);
             $posts[] = [
                 'file'      => $entry['source'],
                 'title'     => $entry['title'],
@@ -388,9 +434,9 @@ final class Porter
     public function importEntries(array $entries, array $siteConfig): array
     {
         $created = $skipped = $images = 0;
-        $errors  = [];
+        $errors  = $slugs = [];
         foreach (array_slice($entries, 0, self::MAX_ENTRIES) as $e) {
-            $entry = $this->readEntry($e);
+            $entry = $this->readEntry($e, $slugs);
             if ($this->blogStore->findOneBy(['slug', '=', $entry['slug']]) !== null) {
                 $skipped++;
                 continue;
@@ -492,6 +538,7 @@ final class Porter
      */
     private function entryToPost(string $name, string $raw): array
     {
+        $name = self::toUtf8($name);
         [$meta, $body] = self::parseFrontmatter($raw);
 
         $fileDate = null;
