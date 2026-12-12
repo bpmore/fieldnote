@@ -94,6 +94,7 @@ final class Porter
             $meta = [
                 'title'         => (string) ($post['title'] ?? ''),
                 'slug'          => (string) ($post['slug'] ?? ''),
+                'old_slugs'     => array_values((array) ($post['oldSlugs'] ?? [])),
                 'date'          => date(DATE_ATOM, (int) ($post['date'] ?? 0)),
                 'author'        => (string) ($post['author'] ?? ''),
                 'tags'          => array_values((array) ($post['tags'] ?? [])),
@@ -267,6 +268,7 @@ final class Porter
                 'content'      => $body,
                 'password'     => $post['passwordHash'],
                 'scheduledFor' => $post['scheduledFor'],
+                'oldSlugs'     => $post['oldSlugs'],
             ];
 
             if ($post['imageZipPath'] !== '' && $zip->locateName($post['imageZipPath']) !== false) {
@@ -534,7 +536,7 @@ final class Porter
      * Normalize one .md entry to Fieldnote's post shape, mapping Jekyll /
      * Hugo / Bear frontmatter conventions and our own export keys.
      *
-     * @return array{title:string,slug:string,date:int,publishedAt:int,draft:bool,a11y:list<string>,author:string,tags:string[],body:string,imageZipPath:string,passwordHash:string,scheduledFor:int}
+     * @return array{title:string,slug:string,date:int,publishedAt:int,draft:bool,a11y:list<string>,author:string,tags:string[],body:string,imageZipPath:string,passwordHash:string,scheduledFor:int,oldSlugs:list<string>}
      */
     private function entryToPost(string $name, string $raw): array
     {
@@ -603,6 +605,7 @@ final class Porter
             'imageZipPath' => ltrim($image, '/'),
             'passwordHash' => (string) ($meta['password_hash'] ?? ''),
             'scheduledFor' => self::toTime($meta['scheduled_for'] ?? null) ?? 0,
+            'oldSlugs'     => array_map(static fn ($s): string => fn_slugify((string) $s), array_filter((array) ($meta['old_slugs'] ?? []), 'is_scalar')),
         ];
     }
 
