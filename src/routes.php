@@ -1461,11 +1461,11 @@ $fnRequireZip = static function (): void {
     }
 };
 
-$router->map('GET', '/admin/export', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $images) {
+$router->map('GET', '/admin/export', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $pagesStore, $images) {
     $requireConfig();
     $requireAuth();
     $fnRequireZip();
-    $porter = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR);
+    $porter = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR, $pagesStore);
     $zipPath = $porter->exportZip($siteConfig);
     if ($zipPath === null) {
         http_response_code(500);
@@ -1479,7 +1479,7 @@ $router->map('GET', '/admin/export', function () use ($requireConfig, $requireAu
     exit;
 }, 'export');
 
-$router->map('GET|POST', '/admin/import', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $images, $router) {
+$router->map('GET|POST', '/admin/import', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $pagesStore, $images, $router) {
     $requireConfig();
     $requireAuth();
     $fnRequireZip();
@@ -1548,14 +1548,14 @@ $router->map('GET|POST', '/admin/import', function () use ($requireConfig, $requ
                 }
             }
 
-            $porter   = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR);
+            $porter   = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR, $pagesStore);
             // null: no converter for this id, so it is a Fieldnote/markdown zip
             // and Porter reads the archive itself.
             $entries  = Importers::parse($source, $stored);
             $analysis = $entries === null
                 ? $porter->analyze($stored)
                 : $porter->analyzeEntries($entries);
-            if ($analysis['posts'] === []) {
+            if ($analysis['posts'] === [] && empty($analysis['profile'])) {
                 $importError = implode(' ', $analysis['errors']) ?: 'Nothing importable found.';
                 $analysis = null;
                 @unlink($stored);
@@ -1570,7 +1570,7 @@ $router->map('GET|POST', '/admin/import', function () use ($requireConfig, $requ
     require FN_INTERNAL_DIR . '/import.php';
 }, 'import');
 
-$router->map('POST', '/admin/import/confirm', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $images, $redirect) {
+$router->map('POST', '/admin/import/confirm', function () use ($requireConfig, $requireAuth, $fnRequireZip, $siteConfig, $blogStore, $imageStore, $pagesStore, $images, $redirect) {
     $requireConfig();
     $requireAuth();
     $fnRequireZip();
@@ -1579,7 +1579,7 @@ $router->map('POST', '/admin/import/confirm', function () use ($requireConfig, $
     if (!is_array($pending) || $pending['exp'] < time() || !is_file($pending['path'])) {
         $redirect('import');
     }
-    $porter = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR);
+    $porter = new Porter($blogStore, $imageStore, $images, FN_UPLOAD_DIR, $pagesStore);
     // Same table as the dry run, by construction rather than by review.
     $entries = Importers::parse((string) ($pending['source'] ?? 'markdown'), $pending['path']);
     $_SESSION['import_result'] = $entries === null

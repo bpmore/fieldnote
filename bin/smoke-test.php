@@ -1166,6 +1166,46 @@ if (!class_exists(ZipArchive::class)) {
     );
     check('import leaves a link to a missing picture alone', str_contains($back, '/uploads/2020/01/not-here.png'), $back);
 
+    // The profile page is not a post, and the export left it out.
+    $profileStore = new Store('pages', $tmp . '/data/siteDatabase', ['timeout' => false]);
+    $setProfile   = static function (?string $content) use ($profileStore): void {
+        $profileStore->deleteBy(['key', '=', 'profile']);
+        $content === null || $profileStore->insert(['key' => 'profile', 'content' => $content, 'revisions' => [], 'updatedAt' => 1]);
+    };
+    $getProfile = static fn (): string => (string) ($profileStore->findOneBy(['key', '=', 'profile'])['content'] ?? '');
+    $wasProfile = $getProfile();
+    $exportTo   = static function (string $file) use ($base, $authed): void {
+        file_put_contents($file, req('GET', "$base/admin/export", $authed)[2]);
+    };
+    $importFrom = static function (string $file) use ($base, $authed): string {
+        [, , $b] = req('GET', "$base/admin/import", $authed);
+        preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
+        [, , $dry] = req('POST', "$base/admin/import", $authed + ['body' => ['csrf_token' => $m[1], 'importZip' => new CURLFile($file, 'application/zip', 'x.zip')]]);
+        preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $dry, $m);
+        if ($m) { // no form when there is nothing to bring in
+            req('POST', "$base/admin/import/confirm", $authed + ['body' => 'csrf_token=' . $m[1]]);
+        }
+        return $dry;
+    };
+    $facePic = $makePic(60);
+    $setProfile("## Hello\n\nI am the owner. ![My face](/uploads/$facePic)");
+    $exportTo("$tmp/profile.zip");
+    $setProfile("The one already here.");
+    $dry = $importFrom("$tmp/profile.zip");
+    check('import never replaces a profile page', $getProfile() === 'The one already here.' && str_contains($dry, 'already has one'), $getProfile());
+    $setProfile(null);
+    unlink("$tmp/uploads/$facePic");
+    $dry = $importFrom("$tmp/profile.zip");
+    preg_match('~\]\(/uploads/([^)]+)\)~', $getProfile(), $face);
+    check('export and import carry the profile page, pictures and all', str_contains($dry, 'profile page will be restored') && str_contains($getProfile(), 'I am the owner.') && is_file("$tmp/uploads/" . ($face[1] ?? '?')), $getProfile());
+    check('the profile page does not come in as a post', $blog->findOneBy(['title', '=', 'Profile page']) === null);
+    $setProfile("## Two\n\n#### Four");
+    $exportTo("$tmp/profile.zip");
+    $setProfile(null);
+    $dry = $importFrom("$tmp/profile.zip");
+    check('a profile page that fails the accessibility check stays out', $getProfile() === '' && str_contains($dry, 'fails the accessibility check'), $getProfile());
+    $setProfile($wasProfile !== '' ? $wasProfile : null);
+
     // Going public by import. Each tool has its own way to say "not yet", and
     // reading one wrong publishes something its writer meant to keep back.
     $bodyOk  = "\n\nA plain paragraph.\n";
