@@ -79,6 +79,15 @@ if (is_array($importResult)): ?>
     <p class="text-center mt-2"><a href="<?= e($router->generate('editProfile')) ?>">Edit your profile page (/<?= e((string) $siteConfig['profilePage']) ?>)</a></p>
 <?php endif; ?>
 <?php
+$imageRefused = !empty($_SESSION['image_refused']);
+unset($_SESSION['image_refused']);
+if ($imageRefused): ?>
+    <div class="alert alert-warning mt-3" role="status">
+        <strong>Saved, but without the new picture.</strong>
+        It could not be used. It may be too big, or not a JPEG, PNG or GIF.
+    </div>
+<?php endif; ?>
+<?php
 $contentLint = $_SESSION['content_lint'] ?? null;
 unset($_SESSION['content_lint']);
 if (is_array($contentLint) && !empty($contentLint['warnings'])): ?>

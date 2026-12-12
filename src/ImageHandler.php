@@ -19,6 +19,8 @@ namespace Fieldnote;
 final class ImageHandler
 {
     public const MAX_BYTES = 10 * 1024 * 1024; // 10 MB app-level cap
+    /** Beyond any phone's photo. A small file can claim to be far bigger. */
+    private const MAX_PIXELS = 120_000_000;
     private const ALLOWED   = ['jpg' => 'jpg', 'jpeg' => 'jpg', 'png' => 'png', 'gif' => 'gif'];
 
     private string $uploadDir;
@@ -130,6 +132,13 @@ final class ImageHandler
     {
         $info = @getimagesize($sourcePath);
         if ($info === false) {
+            return null;
+        }
+        // Opened up, a picture takes about five bytes a pixel, however small
+        // the file. Without the room PHP dies on the spot, and takes the post
+        // being saved with it.
+        $pixels = $info[0] * $info[1];
+        if ($pixels > self::MAX_PIXELS || !self::roomFor($pixels * 5)) {
             return null;
         }
 
@@ -297,7 +306,8 @@ final class ImageHandler
             default => 1,
         };
         $need  = memory_get_usage(true) + $bytes + 8 * 1024 * 1024;
-        return $limit <= 0 || $need <= $limit || @ini_set('memory_limit', (string) $need) !== false;
+        return $limit <= 0 || $need <= $limit
+            || (function_exists('ini_set') && @ini_set('memory_limit', (string) $need) !== false);
     }
 
     /**
