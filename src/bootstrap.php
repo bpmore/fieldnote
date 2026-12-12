@@ -38,7 +38,7 @@ spl_autoload_register(static function (string $class): void {
     }
 }, true, true);
 
-Security::startSession();
+Security::resumeSession();
 Security::sendBaseHeaders();
 
 $configStore = new Config(FN_DATA_DIR);
