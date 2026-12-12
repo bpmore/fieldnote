@@ -83,6 +83,13 @@ if ($lintErrors === null && $isEdit && is_array($blocked)
         </label>
         <input type="password" name="blogPostPassword" class="form-control my-2" autocomplete="new-password"
                placeholder="<?php i18n("write_post_password_placeholder"); ?>" />
+        <?php if ($isEdit && !empty($post['password'])): ?>
+            <p class="my-2">
+                <small class="text-muted">This post has a password. Leave the box above empty to keep it.</small><br>
+                <input type="checkbox" name="blogPostPasswordRemove" id="blogPostPasswordRemove" value="1" class="form-check-input"<?= !empty($_POST['blogPostPasswordRemove']) ? ' checked' : '' ?> />
+                <label for="blogPostPasswordRemove" class="form-check-label">Remove the password, so anyone can read this post</label>
+            </p>
+        <?php endif; ?>
         <?php if (!$isEdit || !empty($post['draft'])): ?>
             <label for="blogPostScheduledFor" class="mt-1">Publish automatically at (optional — drafts only)</label>
             <input type="datetime-local" name="blogPostScheduledFor" id="blogPostScheduledFor"
