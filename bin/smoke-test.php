@@ -313,6 +313,13 @@ check('legacy id URL 301s to dated slug', $s === 301 && str_contains($h['locatio
 [$s, , $b] = req('GET', $base . parse_url($h['location'] ?? '/', PHP_URL_PATH));
 check('post page renders', $s === 200 && str_contains($b, '<strong>published</strong>'), "status $s");
 
+// Apache answers 500 for a whole folder over one directive .htaccess may not
+// hold. Nothing here runs Apache, so hold the file to the rule instead.
+$htaccess = (string) preg_replace('/^\s*#.*$/m', '', (string) file_get_contents($root . '/public/uploads/.htaccess'));
+check('the uploads folder uses no directive Apache refuses', $htaccess !== '' && !preg_match('/\bphp_admin_|^\s*(?:AllowOverride|<Directory)/mi', $htaccess));
+$dockerignore = (array) file($root . '/.dockerignore', FILE_IGNORE_NEW_LINES);
+check('a Docker image leaves out the site data', in_array('data/*', $dockerignore, true) && in_array('public/uploads/*', $dockerignore, true));
+
 [, $h] = req('GET', "$base/");
 check('public pages carry strict CSP', str_contains($h['content-security-policy'] ?? '', "script-src 'none'"));
 

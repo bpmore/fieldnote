@@ -1,7 +1,16 @@
 # Uploaded files are data, never code.
-php_admin_flag engine off
+#
+# No php_admin_* directives: Apache refuses them in .htaccess and answers 500
+# for everything in the folder, which took every picture down with it.
+<IfModule mod_php.c>
+    php_flag engine off
+</IfModule>
+<IfModule mod_php7.c>
+    php_flag engine off
+</IfModule>
 RemoveHandler .php .phtml .phar .phps
-<FilesMatch "(?i)\.(php|phtml|phar|phps)$">
+<FilesMatch "(?i)\.(php\d*|phtml|pht|phar|phps)(\.|$)">
     SetHandler none
+    Require all denied
 </FilesMatch>
 Options -ExecCGI

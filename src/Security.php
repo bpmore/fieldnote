@@ -337,7 +337,9 @@ final class Security
             return;
         }
         if (!self::verifyCsrf($_POST['csrf_token'] ?? null)) {
-            http_response_code(419);
+            // In full, as 419 is not a standard code: Apache turns one it has
+            // no words for into a 500.
+            header(($_SERVER['SERVER_PROTOCOL'] ?? 'HTTP/1.1') . ' 419 Page Expired', true, 419);
             header('Content-Type: text/plain; charset=utf-8');
             // Do not tell the reader to reload: this page replaced the form
             // they were filling in, and Back is the only way to what they wrote.

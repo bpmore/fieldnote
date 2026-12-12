@@ -19,6 +19,7 @@
         "rakibtg/sleekdb": "^2.14"
     },
     "suggest": {
+        "ext-intl": "Readable addresses for posts titled in non-Latin alphabets",
         "ext-zip": "Required for the markdown export/import feature (/admin/export, /admin/import)"
     },
     "autoload": {
