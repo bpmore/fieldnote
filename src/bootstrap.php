@@ -99,6 +99,7 @@ fn_migrate_once('pubdate-v1', function () use ($blogStore): void {
 $schedMarker = FN_DATA_DIR . '/.schedule-check';
 if (!is_file($schedMarker) || (int) filemtime($schedMarker) < time() - 60) {
     @touch($schedMarker);
+    (new Stats(FN_DATA_DIR))->prune(); // whether or not stats are still on
     foreach ($blogStore->findBy(['draft', '=', true]) as $scheduledPost) {
         $at = (int) ($scheduledPost['scheduledFor'] ?? 0);
         if ($at > 0 && $at <= time()) {

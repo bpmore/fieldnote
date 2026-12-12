@@ -1874,6 +1874,33 @@ preg_match('/name="csrf_token" value="([a-f0-9]{64})"/', $b, $m);
 [, , $b2] = req('GET', "$base/");
 check('palette reset clears overrides', $s === 302 && !str_contains($b2, 'palette.css?'), "status $s");
 
+// --------------------------------------------- yesterday's visitor data --
+
+// The promise is that nothing which could link a reader across days outlives
+// the day. It was kept only when a new reader turned up, so with stats off, or
+// nobody visiting, the last day's salt stayed for good.
+$patchCfg(['statsEnabled' => false]);
+@mkdir($tmp . '/data/stats', 0750, true);
+$dayFile   = static fn (string $name): string => $tmp . '/data/stats/' . $name;
+$leftovers = ['.day-2025-01-01.json', '.salt-2025-01-01', '.seen-2025-01-01.json', '2025-01-01.json'];
+$todayFile = '.day-' . gmdate('Y-m-d') . '.json';
+$hadToday  = is_file($dayFile($todayFile));
+$hadToday || file_put_contents($dayFile($todayFile), '{}');
+$recent    = gmdate('Y-m-d', time() - 10 * 86400) . '.json';
+foreach ([...$leftovers, $recent] as $name) {
+    file_put_contents($dayFile($name), '{"hello-world":1}');
+}
+touch($tmp . '/data/.schedule-check', time() - 120);
+clearstatcache();
+req('GET', "$base/");
+clearstatcache();
+$stillThere = array_filter($leftovers, static fn (string $name): bool => is_file($dayFile($name)));
+check("yesterday's visitor data goes, even with stats off", $stillThere === [], implode(', ', $stillThere));
+check("today's, and the plain counts, stay", is_file($dayFile($todayFile)) && is_file($dayFile($recent)));
+@unlink($dayFile($recent));
+$hadToday || @unlink($dayFile($todayFile));
+$patchCfg(['statsEnabled' => true]);
+
 // ------------------------------------------------ made-up addresses --
 
 // Each address anyone made up used to leave a cache file behind, and every
